@@ -18,6 +18,7 @@ python3 -m venv .venv
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
 .venv/bin/python -IB test_receipts.py
+python3 -IB test_receipt_summary.py
 .venv/bin/python -IB test_output.py
 .venv/bin/python -IB picker.py
 .venv/bin/python -IB pages.py
@@ -36,6 +37,8 @@ The page tests include an in-memory load test with 120,000 synthetic notificatio
 
 ## Did the host receive my message?
 
+Add `--summary` to any receipt command below for a Chinese summary instead of the default JSON. Prompts and exit codes are unchanged. Timings refer only to the latest history match. Unknown intervals are distinct from zero milliseconds.
+
 Check the current project queue without providing a title or message. Substitute the exact host working directory.
 
 ```sh
@@ -44,7 +47,7 @@ python3 -IB receipts.py --project /path/to/project --pending
 
 This mode uses only local SQLite metadata for non-archived paginated conversations. It needs no network, running daemon or extra Python modules. It never selects the message body. `pending_inputs` and `threads_with_pending` count pending entries and conversations. `oldest_pending_ms` is the age of the oldest entry. It is null for an empty queue or unreliable timestamps. The other three counts group entries by the latest recorded turn in their conversation, running, finished or unknown. A running turn does not prove that a pending input was processed. An empty queue does not prove that a message arrived. The databases can change between reads.
 
-This is a snapshot of the whole current queue for that directory. Use `--pending` alone with `--project`. Exit code 1 indicates partial information. Exit code 2 means the project was not found, a required database was unavailable or the options were invalid. Never treat missing information as a zero count. Use the checks below to match a specific message before considering a retry.
+This is a snapshot of the whole current queue for that directory. `--pending` accepts `--project` and `--summary`, but excludes `--queue` and `--minutes`. Exit code 1 indicates partial information. Exit code 2 means the project was not found, a required database was unavailable or the options were invalid. Never treat missing information as a zero count. Use the checks below to match a specific message before considering a retry.
 
 Replace `/path/to/project` with the conversation's exact host working directory. Choose **one** command. The first prompts for a distinctive single line from your message. The second prompts for the exact conversation title first, then the line. Use the terminal prompts to keep both out of your shell history. The prompts hide input and reject an unsafe echo fallback. Use no secrets.
 
