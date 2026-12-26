@@ -31,6 +31,8 @@ For a quick check without installing packages, `python3 -IB pages.py` and the hi
 | Conversation text works but the model picker spins | Run `picker.py`. Compare the model list and configuration timings. |
 | Images are blank or slow | Open a trusted original file link first. Check the project setting below before considering preview conversion. |
 
+The page tests include an in-memory load test with 120,000 synthetic notifications, five queue disconnects and overlapping request IDs across eight simulated processes. It checks that 300 incremental reads match a single pass, including minute boundaries. It measures counting accuracy only. No model tasks or network connections are used in this test.
+
 ## Did the host receive my message?
 
 Replace `/path/to/project` with the conversation's exact host working directory. Choose **one** command. The first prompts for a distinctive single line from your message. The second prompts for the exact conversation title first, then the line. Use the terminal prompts to keep both out of your shell history. The prompts hide input and reject an unsafe echo fallback. Use no secrets.

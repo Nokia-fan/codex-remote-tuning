@@ -33,9 +33,14 @@ class LogTests(unittest.TestCase):
 
     def make_log(self, process=True):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
-            extra = ", process_uuid TEXT" if process else ""
-            db.execute("CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER, "
-                       "ts_nanos INTEGER, target TEXT, level TEXT, feedback_log_body TEXT" + extra + ")")
+            self.create_schema(db, process)
+
+    @staticmethod
+    def create_schema(db, process=True):
+        extra = ", process_uuid TEXT" if process else ""
+        db.execute("CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER, "
+                   "ts_nanos INTEGER, target TEXT, level TEXT, feedback_log_body TEXT" + extra + ")")
+        db.execute("CREATE INDEX by_time ON logs(ts, ts_nanos, id)")
 
     def row(self, t, target, body, level="DEBUG", ns=0, process="private-process"):
         data = [None, t, ns, target, level, body]
@@ -152,6 +157,45 @@ class LogTests(unittest.TestCase):
             p.read_events(db, report, 10, 20, after=0)
         self.assertEqual(report.total["queue_disconnects"], 2)
         self.assertEqual(report.polls, 1)
+
+    def test_sustained_notifications_match_one_pass(self):
+        """Ten simulated minutes, 200 notifications/s, shared request IDs across processes."""
+        def batch(start):
+            for t in range(start, start+2):
+                process = f"private-{t % 8}"
+                yield t, 1, p.PROCESSOR, "DEBUG", load(t//8), process
+                if t >= 3:
+                    size = 1024 if t % 5 else 100000
+                    yield t, 2, p.TRANSPORT, "DEBUG", write((t-3)//8, size), f"private-{(t-3) % 8}"
+                if t in (31, 60, 101, 382, 541):
+                    yield t, 3, p.ROUTER, "WARN", p.FULL, process
+                yield t, 4, p.ROUTER, "WARN", "dropping message for disconnected connection", process
+                for n in range(200):
+                    kind = "item/agentMessage/delta" if n < 180 else "item/commandExecution/outputDelta"
+                    yield t, 5+n, p.OUTGOING, "DEBUG", p.NOTICE+kind, process
+
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            self.create_schema(db)
+            watch, once = p.Report(True, 0), p.Report(True, 0)
+            last = 0
+            for start in range(0, 600, 2):
+                db.executemany("INSERT INTO logs VALUES(NULL,?,?,?,?,?,?)", batch(start))
+                p.read_events(db, watch, 0, start+2, last)
+                last = db.execute("SELECT max(id) FROM logs").fetchone()[0]
+            p.read_events(db, once, 0, 600)
+        actual, expected = watch.result(600), once.result(600)
+        self.assertEqual((actual.pop("polls"), expected.pop("polls")), (300, 1))
+        self.assertEqual(actual, expected)
+        self.assertEqual((actual["notifications"], actual["peak_notifications_per_second"]),
+                         (120000, 200))
+        self.assertEqual((actual["matched"], actual["slow_pages"], actual["slow_small_pages"]),
+                         (597, 597, 478))
+        self.assertEqual(actual["max_before_prepare_ms"], 2996)
+        self.assertEqual(actual["queue_disconnects"], 5)
+        self.assertEqual(actual["busiest_before_disconnect"],
+                         dict(span_seconds=10, notifications=2000, text_deltas=1800,
+                              command_deltas=200, disconnect_second_notifications=200))
+        self.assertNotIn("private", json.dumps(actual))
 
     def test_watch_interrupt_retains_partial_counts(self):
         clock = [100]
