@@ -1,0 +1,10 @@
+*
+!/.gitignore
+!/README.md
+!/README.zh-CN.md
+!/requirements.txt
+!/preview.py
+!/pages.py
+!/picker.py
+!/test_preview.py
+!/test_diagnostics.py
