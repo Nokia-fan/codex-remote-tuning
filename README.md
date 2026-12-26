@@ -2,13 +2,13 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Independent host-side tools for a specific problem. A mobile conversation can show messages while the model picker spins, or a large history page can delay tiny replies. Measure those paths separately before changing anything.
+A mobile client can lose a connection while its host still reports `connected`. This independent toolkit checks the local model picker, history page timing, disconnect warnings and whether a message reached the host. Run it on the paired Linux host. The phone needs no software changes.
 
-**Start with diagnostics.** No login script, public port, proxy change, analytics, cloud upload or background timer. No guarantee of mobile latency or service availability. This project has no affiliation with OpenAI.
+**If a send times out, check the conversation and pending inputs before retrying.** Publishing, deploying or modifying files twice may have consequences. These diagnostics never send, retry or delete a message. They add no service, listener, login, proxy, telemetry or upload. The optional preview experiment below has separate write risks. This project is unaffiliated with OpenAI.
 
 ## Quick start
 
-Use your existing paired host under the same Linux user that runs Codex. No sudo. Install Python 3.11+ with venv, SQLite JSON support, and Git. Use a local Linux filesystem.
+Use the ordinary user running Codex, a local filesystem, Git and Python 3.11+ with venv and SQLite. Live checks expect a trusted default `~/.codex` installation. No administrator access is needed. The tests use temporary fixtures without a Codex account.
 
 ```sh
 git clone https://github.com/Nokia-fan/codex-remote-tuning.git
@@ -16,22 +16,89 @@ cd codex-remote-tuning
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
+.venv/bin/python -IB test_pages.py
+.venv/bin/python -IB test_receipts.py
 .venv/bin/python -IB picker.py
 .venv/bin/python -IB pages.py
 ```
 
-Run these checks once while healthy and again during a stall. No Codex installation is needed for the four diagnostic tests. The live tools expect the default ~/.codex layout. Do not point them at an untrusted socket or database.
+For a quick check without installing packages, `python3 -IB pages.py` and the history-only mode of `receipts.py` use the Python standard library. The picker and queue checks require aiohttp. Compare a healthy run with a stall, first with one conversation and then with parallel tasks.
 
-| Tool or result | Interpretation and next action |
+| Symptom | First check |
 |---|---|
-| picker.py | One local Unix socket session. Requests remote state, visible models, configuration, collaboration modes and provider capabilities concurrently. Eight-second total deadline. The daemon may contact its configured provider. It may reuse a cached list. No generation or forced refresh. |
-| connected and model/list ok | Check count, defaults and more. Only the first page is counted. If the picker still spins, reopen that view and compare with a second client. This test cannot see the tablet UI. |
-| empty, error, timeout | Compare individual methods. A slow config call can coexist with a fast model list. A missing experimental method may indicate a version mismatch. Check the signed-in workspace and connectivity before considering reauthentication. Avoid restarting active jobs. |
-| missing_socket or unavailable | Check the local app server, default home, OS, user and aiohttp installation. Picker exit codes are 0 for healthy checks, 1 for incomplete or unhealthy checks and 2 for a missing socket. |
-| pages.py | Reads logs_2.sqlite in read-only mode. Reports retained page writes from the last 900 seconds. Null statistics or zero retained rows give no evidence of success or failure. Log retention varies. |
-| max_after_read_ms | Estimated interval from a matched page read completion to write completion, including preparation and queueing. Compare with max_write_ms cautiously. The maxima can belong to different requests. IDs may be reused. Neither measures delivery or rendering. |
+| The send button times out or a task looks lost | Check for a saved or pending input with `receipts.py`. Verify the actual result separately. |
+| Switching conversations stalls, or a connection expires | Start `pages.py --watch-seconds 180 --by-minute` before reproducing it. Look for slow small pages and queue disconnects. |
+| Conversation text works but the model picker spins | Run `picker.py`. Compare the model list and configuration timings. |
+| Images are blank or slow | Open a trusted original file link first. Check the project setting below before considering preview conversion. |
 
-The tools emit aggregate JSON without original request IDs, message bodies, paths, credentials or model names. Do not publish raw logs or database copies. For a bug report, include OS, app-server version, client type, time zone, aggregate results and whether single-task and concurrent runs differ.
+## Did the host receive my message?
+
+Replace `/path/to/project` with the conversation's exact host working directory. Choose **one** command. The first prompts for a distinctive single line from your message. The second prompts for the exact conversation title first, then the line. Use the terminal prompts to keep both out of your shell history. The prompts hide input and reject an unsafe echo fallback. Use no secrets.
+
+```sh
+.venv/bin/python -IB receipts.py --project /path/to/project --minutes 30
+.venv/bin/python -IB receipts.py --project /path/to/project --minutes 30 --queue
+```
+
+- `recorded` counts matching **user** messages in unarchived paginated histories under that directory, within the last 1–1440 minutes. Matching uses a case-sensitive substring in one text part. A zero can reflect a wrong path, short window, unsupported format or delayed storage. A positive count establishes a host record. Check the outcome before repeating an action.
+- `latest` describes the most recent match. `later_reply_ms` and `later_command_ms` refer to subsequent entries in the same turn, which can contain other inputs. `creation_to_first_input_ms` is available for the earliest retained user input and can include typing time. None measure mobile delivery.
+- `--queue` requires one unique title or name in that directory. It uses the local [queue listing API](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/common.rs) after initialization. It reads up to four pages of ten items, with a five-second deadline and a 4 MiB WebSocket message limit. `pending_matches` counts current matches, regardless of the history window. A nonzero count is a reason to wait.
+- `same_input_different_id` counts pending entries with identical full input parts and distinct client message IDs relative to a recorded match. Repeated instructions can be intentional. History and the queue can change between reads. The tool takes no action.
+- `queue` is `checked`, `not_checked` or `unavailable`. Only a completed check reports a numeric pending count. A missing socket, ambiguous title, invalid pagination or incomplete result must never be treated as an empty queue. Exit 0 means the requested checks completed, 1 means partial and 2 means invalid input or unavailable history or target.
+
+## Where did the wait occur?
+
+`pages.py` reads retained events in `logs_2.sqlite` in read-only mode. It defaults to the last 15 minutes. Use an explicit UTC offset for an incident, with an inclusive start and exclusive end. The following time is an example. Minute keys are in UTC and only include minutes with counted events.
+
+```sh
+.venv/bin/python -IB pages.py --at 2026-01-15T14:20:00+05:30 --minutes 3 --by-minute
+.venv/bin/python -IB pages.py --watch-seconds 180 --by-minute
+```
+
+A snapshot covers 1–1440 minutes. If logs roll quickly, run the foreground watch for 1–3600 seconds. It polls new rows about every two seconds and prints one JSON report when it finishes. Ctrl+C during sampling returns a partial report. No report is saved automatically. Check `polls`, `poll_errors`, `log_resets` and `interrupted`. Exit 1 signals incomplete monitoring, 2 means the log could not be read or the arguments were invalid. Events can roll out between polls. Zeros and missing minutes cannot rule out failures.
+
+| Result | Meaning |
+|---|---|
+| `queue_disconnects` | Explicit [outbound queue full disconnects](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/transport.rs). The affected connection could be any client. This queue carries replies and notifications, separate from pending user inputs. |
+| `transport_warnings`, `resume_events` | Remote WebSocket warnings or errors outside page-write events, and responses being prepared for running conversation resumes. Several resumes can occur on one connection. |
+| `notifications`, `peak_notifications_per_second`, `text_deltas`, `command_deltas` | Host-wide logged [notification events](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/outgoing_message.rs), peak within one wall-clock second, assistant text fragments and command output fragments. These are event counts across clients. A burst alone cannot identify the affected device or prove the cause. |
+| `busiest_before_disconnect` | For the disconnect with the most preceding notifications, summarizes the prior ten complete wall-clock seconds across minute boundaries. The disconnect second is counted separately. `span_seconds` is the overlap with the requested window and cannot guarantee log coverage. Returns `null` if no disconnect was observed. |
+| `catalog_warnings`, `model_retries` | Model catalog and model request retry warnings or errors. These counters do not establish a repeated user send. |
+| `retained`, `successful_writes`, `matched` | Parsed page writes, successful writes and writes paired with a read. Pairing uses the request ID and process when available, within 180 seconds. Check `ambiguous_reads` and `unparsed`. Reused IDs and missing logs can affect matching. |
+| `slow_pages`, `slow_small_pages` | Matched pages taking at least 2 seconds from read completion to write completion, and the subset up to 64 KiB on the wire. These thresholds help compare workloads. |
+| `max_after_read_ms`, `max_before_prepare_ms` | Longest matched interval and longest estimated time before preparation. The second subtracts [preparation and write times](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs) on each individual page, skipping missing or negative estimates. `before_prepare_samples` gives the eligible count. That interval can include scheduling and queueing. It cannot isolate one queue or measure delivery or rendering. |
+
+`wire_bytes` totals logged page payloads. The peaks `max_bytes`, `max_read_ms`, `max_prepare_ms` and `max_write_ms` may come from different requests. Avoid subtracting independent maxima.
+
+## Check the picker and project
+
+`picker.py` sends concurrent requests over one local, user-owned Unix socket, with an eight-second total deadline. It checks remote status, models, configuration, collaboration modes and provider capabilities. It accepts a user-owned link to a user-owned socket. The daemon may use cached data or contact the configured provider. The probe never starts generation or forces a refresh.
+
+- `connected` and `model/list` with `ok` show that the host can return a list. Check first-page `count`, `defaults` and `more`. If the picker still spins, reopen it and compare with a second client. The host cannot see the tablet display.
+- For `empty`, `error` or `timeout` compare individual calls. Check workspace, version compatibility and connectivity. For `missing_socket` or `unavailable` check the user, default home, server and aiohttp. Exit codes are 0 for healthy, 1 for abnormal or incomplete and 2 for a missing socket or invalid directory. Preserve active tasks.
+
+### Optional project trial for live media
+
+Test in a trusted, disposable project first. The development flag below affected **new conversations** in that project on the tested managed server. It can omit media in live notifications, including uploaded images. A client may leave a blank preview. Preserve a working original file link. This setting cannot remove text bursts or guarantee fewer timeouts.
+
+Merge just this key into the existing `[features]` section of the [project configuration](https://developers.openai.com/codex/config-basic/) at `.codex/config.toml`. Create the section only if missing. Avoid committing a personal trial to a shared project.
+
+```toml
+[features]
+omit_app_server_notification_media = true
+```
+
+```sh
+.venv/bin/python -IB picker.py --project /path/to/project
+```
+
+Check `config/read.omit_notification_media` in that directory and in an unrelated one. `null` means no explicit boolean was reported. It cannot confirm what an existing conversation uses. Open a new conversation, test a small image and the original link, then compare page and disconnect counts across similar runs. To revert, restore the previous key or remove only the added key and check another new conversation.
+
+In an isolated 0.180.0 simulation a 1.90 MB generated PNG took one serialized result notification from 2,529,774 to 402 bytes with the [media filter](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/notification_media.rs). This measured a single payload. Mobile timing and automatic preview recovery remain unverified.
+
+## Privacy and reporting
+
+Diagnostics return aggregate JSON. Receipt checks read private text locally in memory. The reports omit message bodies, titles, paths, original request IDs, model names and credentials. Timestamps and counts can still reveal activity. Review any report before sharing. Include the OS, managed server version, client type, time zone and how results change with concurrency. Keep raw logs, databases and screenshots private.
 
 ## What worked on the test host
 
@@ -42,7 +109,11 @@ Arch Linux x86-64, 16 GB class RAM, NVMe for local history, Python 3.14, aiohttp
 3. Use native deferred loading when the client supports it. See the [app-server protocol](https://developers.openai.com/codex/app-server/). A host probe cannot enable a client control.
 4. Separate bulk transfers from interactive work when possible. Compare the same workload before changing network settings. Avoid reconnect loops.
 
-In a network-isolated copy, 20 concurrent history requests including seven image lookups returned 35.89 MB of serialized JSON before previews and 5.86 MB after. Some windows overlap. The response digests matched the baseline after restoration. This is one image-heavy workload, not a speed guarantee or a benchmark of 20 simultaneous model jobs.
+In a network-isolated copy, 20 concurrent history requests including seven image lookups returned 35.89 MB of serialized JSON before previews and 5.86 MB after. Some windows overlap. The response digests matched the baseline after restoration. This measures one image-heavy workload. It cannot predict mobile speed or the throughput of 20 simultaneous model jobs.
+
+An optional task instruction can reduce streamed text during parallel work.
+
+> During parallel work, summarize results and decisions here. Put long tables, logs and large code listings in files and link to the readable originals. Include full details here when I request them.
 
 ## Optional experimental PNG previews
 

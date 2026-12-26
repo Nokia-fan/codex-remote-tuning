@@ -2,11 +2,13 @@
 
 [English](README.md) · **简体中文**
 
-非官方工具。手机能看消息、模型选择器却在转圈，和大图拖慢整条远程连接，可能是不同问题。先查主机接口和历史分页，再判断是否需要预览工具。所有脚本都在电脑上运行，手机无需安装 Python。
+平板显示连接失效时，电脑仍可能显示 `connected`。这套非官方工具分别检查模型选择器、历史分页、断开告警和消息是否已到电脑。所有脚本运行在已配对的 Linux 主机，手机和平板无需安装软件。
+
+**发送超时后，先核对对话和待发消息。** 发布、部署和改文件等操作要避免重复执行。诊断脚本不会发送、重试或删除消息，也不会安装服务、开放端口、登录、修改代理或上报数据。文末的实验性图片预览涉及写入风险。
 
 ## 三分钟开始检查
 
-使用运行 Codex 的普通 Linux 用户，准备 Git、Python 3.11 以上、venv 和支持 JSON 的 SQLite。请使用本地 Linux 文件系统。诊断工具默认读取当前用户的 ~/.codex，不需要管理员权限。
+使用运行 Codex 的普通用户，准备本地文件系统、Git、Python 3.11 以上、venv 和 SQLite。实机检查使用受信任的默认 `~/.codex` 目录，无需管理员权限。测试使用临时模拟数据，无需 Codex 账号。
 
 ```sh
 git clone https://github.com/Nokia-fan/codex-remote-tuning.git
@@ -14,22 +16,89 @@ cd codex-remote-tuning
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
+.venv/bin/python -IB test_pages.py
+.venv/bin/python -IB test_receipts.py
 .venv/bin/python -IB picker.py
 .venv/bin/python -IB pages.py
 ```
 
-前四项诊断测试使用模拟服务，不需要真实账号。实际检查要求主机已完成配对并运行本地服务。分别在正常时和故障时运行最后两条，比较输出。不要连接不可信的套接字。
+只查日志可直接运行 `python3 -IB pages.py`。`receipts.py` 单查历史也只需标准库。查模型和待发队列需要 aiohttp。分别在正常和卡顿时检查，尽量用相同任务对比单对话和多任务运行。
 
-| 观察结果 | 怎么判断 |
+| 现象 | 优先检查 |
 |---|---|
-| picker.py | 单次连接本地 Unix 套接字，同时检查远程状态、模型、配置、协作模式和提供方能力。总时限 8 秒，保留先完成的结果。不会提交模型任务或强制刷新。主机可能使用缓存或联系已配置的服务。 |
-| connected 且 model/list 为 ok | count 为首屏可见模型数，defaults 为默认项数，more 表示还有下一页。若仍转圈，重新打开选择器，对照另一台客户端。主机正常无法证明平板已显示。 |
-| empty、error 或 timeout | 对照各接口，检查工作区、版本兼容和连接。部分实验接口可能不存在。切勿只凭一次超时重启正在工作的主机。 |
-| missing_socket 或 unavailable | 核对用户目录、服务、系统和 aiohttp。退出码 0 为通过，1 为异常或结果不完整，2 为找不到套接字。 |
-| pages.py | 只读查询 logs_2.sqlite，汇总近 15 分钟尚未滚掉的记录。retained 是保留的分页写入数，matched 是能配对读写的数量。没有样本不代表没有故障。 |
-| max_after_read_ms | 从读完到写完，含准备和排队。max_write_ms 是最长写入时间，两项峰值可能来自不同请求。请求编号可能复用。写完不代表手机收到或已渲染。 |
+| 发送超时、任务似乎没开始 | 用 `receipts.py` 查已记录和待发输入，再确认实际操作结果。 |
+| 切对话卡住、连接失效 | 操作前先运行 `pages.py --watch-seconds 180 --by-minute`，检查慢小页和队列满断开。 |
+| 能看对话，模型选择却一直转圈 | 用 `picker.py` 比较读取模型和配置的耗时。 |
+| 图片空白或很慢 | 先打开可信的原文件链接，核对下文项目设置，再决定是否需要预览转换。 |
 
-工具仅输出汇总 JSON，不打印账号、原始请求编号、真实路径、模型名或聊天内容。没有统计上报、常驻轮询、开放端口或代理改动。反馈问题时提供系统、主机服务版本、客户端类型、时区、汇总指标和单任务与多任务的差异。不要上传原始日志、数据库或凭证。
+## 消息有没有到电脑
+
+把 `/path/to/project` 换成该对话在电脑上的准确工作目录。下面两条命令**任选一条**。第一条运行后，输入消息中有辨识度的一行文字。第二条先输入完整对话标题，再输入那行文字。直接在终端提示时输入，避免把内容写进命令历史。无法隐藏输入时会停止。请勿输入密钥或口令。
+
+```sh
+.venv/bin/python -IB receipts.py --project /path/to/project --minutes 30
+.venv/bin/python -IB receipts.py --project /path/to/project --minutes 30 --queue
+```
+
+- `recorded` 统计指定目录、近 1 至 1440 分钟内，未归档分页对话中匹配的用户消息数。按单个文字片段区分大小写查找。为零时先核对路径、时间范围、格式和写入延迟。有记录说明主机已保存输入，操作是否完成仍需另查。
+- `latest` 描述最新一条匹配。`later_reply_ms` 和 `later_command_ms` 是同一轮后续回复及命令的间隔。同一轮可能有多条输入。`creation_to_first_input_ms` 只对最早保留的用户输入显示，可能包括打字时间。以上均无法确认手机何时看到结果。
+- `--queue` 要求该目录内标题或名称唯一。初始化后只调用本机[待发队列查询](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/common.rs)，最多 4 页，每页 10 条，总时限 5 秒，单条 WebSocket 消息上限 4 MiB。`pending_matches` 统计当前匹配的待发输入，不受历史时窗限制。有匹配时先等候。
+- `same_input_different_id` 统计与已记录输入的全部内容完全相同，但客户端消息编号不同的待发项。重复可能出于用户本意。两次读取之间队列和历史也会变化。工具不会自动处理。
+- `queue` 为 `checked` 时才会给出待发数量。`not_checked` 表示未查，`unavailable` 表示未能完成。套接字缺失、重名、分页异常或查询不完整都不能当作空队列。退出码 0 表示检查完成，1 表示部分完成，2 表示输入无效、找不到目标或历史不可读。
+
+## 卡在什么地方
+
+`pages.py` 只读 `logs_2.sqlite`，默认查看近 15 分钟仍保留的日志。按时间回查时，替换示例日期和时区偏移量。起点包含在内，终点不包含。按分钟输出统一用 UTC，只列有计数的分钟。
+
+```sh
+.venv/bin/python -IB pages.py --at 2026-01-15T14:20:00+05:30 --minutes 3 --by-minute
+.venv/bin/python -IB pages.py --watch-seconds 180 --by-minute
+```
+
+回查允许 1 至 1440 分钟。日志滚动快时，可前台观察 1 至 3600 秒，每约 2 秒读一次新增记录，结束时输出一份 JSON，不自动保存文件。采样中按 Ctrl+C 返回部分结果。核对 `polls`、`poll_errors`、`log_resets` 和 `interrupted`。退出码 1 表示观察中断或采集不全，2 表示日志不可读或参数无效。两次轮询之间仍可能丢记录，零值和缺失分钟均不能排除故障。
+
+| 指标 | 含义 |
+|---|---|
+| `queue_disconnects` | 明确记录的[发送队列满断开](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/transport.rs)，可能来自任一客户端。这条队列发送回复和通知，和待发用户消息分开统计。 |
+| `transport_warnings`、`resume_events` | 远程 WebSocket 的非分页写入告警或错误、准备恢复运行中对话的次数。一个连接可能恢复多个对话。 |
+| `notifications`、`peak_notifications_per_second`、`text_deltas`、`command_deltas` | 全机日志里的[通知事件](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/outgoing_message.rs)总量、单个自然秒峰值、助手文字片段数和命令输出片段数。仅凭峰值无法确认受影响的设备或断开原因。 |
+| `busiest_before_disconnect` | 选择断开前通知最多的一次，汇总它之前的 10 个完整自然秒，断开当秒另列。跨分钟也可统计。`span_seconds` 是时窗与查询范围重叠的秒数，无法保证日志完整。没有捕捉到断开时为 `null`。 |
+| `catalog_warnings`、`model_retries` | 模型目录告警和模型请求重试告警。不能据此判断用户消息重复发送。 |
+| `retained`、`successful_writes`、`matched` | 成功解析的分页写入、其中写入成功和能匹配读取的数量。按请求编号及可用的进程标识在 180 秒内配对。关注 `ambiguous_reads` 和 `unparsed`。编号复用与日志缺失可能影响结果。 |
+| `slow_pages`、`slow_small_pages` | 配对记录中从读完到写完至少 2 秒的页数，以及其中传输量最多 64 KiB 的页数。阈值用于比较负载。 |
+| `max_after_read_ms`、`max_before_prepare_ms` | 从读完到写完的最大间隔，以及准备发送前的最大估算耗时。后者逐条扣除同一页的[准备与写入时间](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs)，跳过缺项和负值。有效样本数见 `before_prepare_samples`。其中可能包含调度和排队，不能定位特定队列，也无法测量移动端接收和显示。 |
+
+`wire_bytes` 是日志中的分页传输总字节数。`max_bytes`、`max_read_ms`、`max_prepare_ms`、`max_write_ms` 可能来自不同请求，不要直接相减。
+
+## 检查模型和项目配置
+
+`picker.py` 通过当前用户的本地 Unix 套接字并发检查远程状态、模型、配置、协作模式和提供方能力，总时限 8 秒。支持用户本人持有的符号链接指向本人持有的套接字。主机可能使用缓存或联系已配置的服务。检查不会生成内容或强制刷新。
+
+- `connected` 且 `model/list` 为 `ok` 表示主机能返回列表。`count` 为首屏可见数量，`defaults` 为默认项数，`more` 表示还有下一页。若仍转圈，重新打开选择器，对照另一台客户端。主机检查无法看到平板界面。
+- 若出现 `empty`、`error` 或 `timeout`，逐项比较耗时，检查工作区、版本和连接。`missing_socket` 或 `unavailable` 时核对用户、默认目录、主机服务和 aiohttp。退出码 0 为正常，1 为异常或结果不全，2 为缺少套接字或目录无效。保留运行中的任务。
+
+### 可选的单项目实时图片试用
+
+先在可信测试项目验证。实测版本中，下方开发选项会影响该项目的**新对话**，部分实时通知会省略媒体内容，包括用户上传的图片。客户端可能出现空白预览，务必保留能打开的原文件链接。它无法减少文字片段，也不保证消除超时。
+
+在[项目配置](https://developers.openai.com/codex/config-basic/) `.codex/config.toml` 已有的 `[features]` 下只加这一项，没有该节时才创建。不要把个人试用配置提交到团队项目。
+
+```toml
+[features]
+omit_app_server_notification_media = true
+```
+
+```sh
+.venv/bin/python -IB picker.py --project /path/to/project
+```
+
+在目标目录和无关目录分别检查 `config/read` 下的 `omit_notification_media`。`null` 表示没有读到明确的布尔值，无法据此确认已有对话的设置。在新对话中测试一张小图和原文件入口，比较相近负载下的分页和断开次数。回退时恢复该键原值，或只删除新增的键，再开新对话核验。
+
+在 0.180.0 的隔离模拟中，对一张约 1.90 MB 的生成 PNG 使用[媒体过滤](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/notification_media.rs)，一条序列化结果通知从 2,529,774 字节降至 402 字节。这是单条通知的体积变化，移动端耗时和自动补图仍待实测。
+
+## 隐私与反馈
+
+诊断脚本输出汇总 JSON。消息核对会在本机内存中读取私人文字。报告不包含聊天正文、标题、路径、原始请求编号、模型名或凭证。时间和计数仍可能反映活动规律，请审查后再分享。反馈时可提供系统、托管服务版本、客户端类型、时区以及单任务与多任务的差异。原始日志、数据库和屏幕截图请留在本机。
 
 ## 实测环境与策略
 
@@ -39,6 +108,10 @@ Arch Linux x86-64，约 16 GB 内存，NVMe 保存会话，Python 3.14、aiohttp
 - 使用受支持的附件入口交付原图。受信任的客户端能打开本机路径时，可以附可点击的原文件直链。不要为了修复预览把私人文件公开。
 - 客户端支持时优先使用[原生按需读取](https://developers.openai.com/codex/app-server/)。主机诊断脚本无法控制手机界面。尽量错开批量传输和交互操作，避免连续重连。
 - 一次断网副本测试并发请求 20 页，含 7 张图片的定位读取，结果 JSON 从 35.89 MB 降至 5.86 MB。部分样本重叠，恢复后逐页摘要一致。该数据反映特定工作负载下的体积变化，不能换算手机提速比例或 20 个模型任务的吞吐量。
+
+可按需在任务中加入这句要求，降低并发时的文字量。
+
+> 并行工作时，在对话里概述结果和需要我决定的事项。长表格、日志和大段代码保存在文件中，检查文件可读并附上原文件链接。若我要求完整内容，请完整提供。
 
 ## 实验性图片预览
 

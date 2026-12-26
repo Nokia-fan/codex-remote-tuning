@@ -8,3 +8,6 @@
 !/picker.py
 !/test_preview.py
 !/test_diagnostics.py
+!/receipts.py
+!/test_receipts.py
+!/test_pages.py
