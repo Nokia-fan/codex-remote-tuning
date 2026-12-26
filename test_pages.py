@@ -66,6 +66,16 @@ class LogTests(unittest.TestCase):
             self.assertEqual(a[key], 1)
         self.assertNotIn("private", json.dumps(a))
 
+    def test_snapshot_includes_nonpositive_ids(self):
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            db.executemany("INSERT INTO logs VALUES (?, 60, 0, ?, 'WARN', ?, NULL)",
+                           [(key, p.ROUTER, p.FULL) for key in (-1, 0, 1)])
+            db.commit()
+            report = p.Report()
+            p.read_events(db, report, 60, 61, after=0)
+            self.assertEqual(report.total["queue_disconnects"], 1)
+        self.assertEqual(p.snapshot(self.root, 60, 61)["queue_disconnects"], 3)
+
     def test_by_minute_and_burst(self):
         for t, method in [(59, "item/agentMessage/delta"), (60, "item/agentMessage/delta"),
                           (60, "item/commandExecution/outputDelta"), (60, "item/completed")]:

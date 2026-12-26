@@ -243,14 +243,16 @@ def read_events(db, report, start, end, after=None):
     # A timestamp index can rescan the whole watch window every two seconds.
     # The managed schema uses an integer primary key for the incremental scan.
     hint = "NOT INDEXED" if after is not None else ""
+    cursor_filter = "AND id>?" if after is not None else ""
+    bounds = (start, end) if after is None else (start, end, after)
     rows = db.execute(f"""SELECT ts,ts_nanos,{process},target,level,
         CASE WHEN target=? THEN substr(feedback_log_body,instr(feedback_log_body,?),80)
              WHEN target=? THEN substr(feedback_log_body,instr(feedback_log_body,?),2048)
              WHEN target=? AND instr(feedback_log_body,?)>0
                  THEN substr(feedback_log_body,instr(feedback_log_body,?),2048)
              ELSE '' END
-        FROM logs {hint} WHERE ts>=? AND ts<? AND id>? AND ({FILTER}) ORDER BY ts,ts_nanos,id""",
-        (OUTGOING, NOTICE, PROCESSOR, LOAD, TRANSPORT, WRITE, WRITE, start, end, after or 0, *ARGS))
+        FROM logs {hint} WHERE ts>=? AND ts<? {cursor_filter} AND ({FILTER}) ORDER BY ts,ts_nanos,id""",
+        (OUTGOING, NOTICE, PROCESSOR, LOAD, TRANSPORT, WRITE, WRITE, *bounds, *ARGS))
     # Only the incremental batch must be atomic. A mid-fetch failure is retried
     # from the old high-water mark, without counting its first rows twice.
     if after is not None:
