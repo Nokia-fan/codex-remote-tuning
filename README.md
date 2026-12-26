@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A mobile client can lose a connection while its host still reports `connected`. This independent toolkit checks the local model picker, history page timing, disconnect warnings and whether a message reached the host. Run it on the paired Linux host. The phone needs no software changes.
+A mobile client can lose a connection while its host still reports `connected`. This independent toolkit checks the local model picker, history page timing, disconnect warnings and whether a message reached the host. It can also batch command output to reduce notification volume. Run it on the paired Linux host. The phone needs no software changes.
 
 **If a send times out, check the conversation and pending inputs before retrying.** Publishing, deploying or modifying files twice may have consequences. These diagnostics never send, retry or delete a message. They add no service, listener, login, proxy, telemetry or upload. The optional preview experiment below has separate write risks. This project is unaffiliated with OpenAI.
 
@@ -18,6 +18,7 @@ python3 -m venv .venv
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
 .venv/bin/python -IB test_receipts.py
+.venv/bin/python -IB test_output.py
 .venv/bin/python -IB picker.py
 .venv/bin/python -IB pages.py
 ```
@@ -115,7 +116,42 @@ In a network-isolated copy, 20 concurrent history requests including seven image
 
 An optional task instruction can reduce streamed text during parallel work.
 
-> During parallel work, summarize results and decisions here. Put long tables, logs and large code listings in files and link to the readable originals. Include full details here when I request them.
+> During parallel work, summarize results and decisions here. Put long tables, logs and large code listings in files and link to the readable originals. Save screenshots as files and open them directly instead of printing their encoded contents. Include full details here when I request them.
+
+## Reduce bursts from commands and screenshots
+
+Use [output.py](output.py) on a Linux host with Python 3.11+ and Bash. It needs only the standard library. It reads standard input and writes standard output. It saves no log, changes no setting and affects only commands you pipe to it. Run these examples from this repository.
+
+```bash
+python3 -IB test_output.py
+set -o pipefail
+# Replace the producer on the left with a noninteractive command.
+python3 -c 'for i in range(3000): print("line", i)' 2>&1 | python3 -IB output.py --summary
+```
+
+- With `--summary`, the filter drains input through the end and emits the result once. Up to 8 KiB passes unchanged. Above that it shows up to 2 KiB from the start and 4 KiB from the end plus an omitted-byte count. A failure in the middle can be hidden. Check the exit code and keep the original when needed.
+- Without the flag, the filter forwards every byte in batches up to 8 KiB or about 250 ms, holding an incomplete UTF-8 character between batches. The first full buffer may wait until 180 ms from startup. Short input flushes at EOF. A client preview may still skip or truncate output.
+- `pipefail` propagates a producer failure when the filter succeeds. Avoid these pipelines for interactive programs, required live progress, binary data, sensitive output, commands that need separate error streams or commands that change shell state. The filter does **no redaction**.
+
+If the full log matters, run the command **once**, save non-sensitive output privately and summarize that file. This example leaves a new log for you to inspect and remove. Review it before sharing.
+
+```bash
+(
+  umask 077
+  log=$(mktemp "${TMPDIR:-/tmp}/command.XXXXXXXX") || exit 1
+  rc=0
+  python3 -c 'for i in range(3000): print("line", i)' >"$log" 2>&1 || rc=$?
+  printf 'File %s, command exit %s\n' "$log" "$rc"
+  python3 -IB output.py --summary <"$log" || exit 1
+  exit "$rc"
+)
+```
+
+For screenshots, save the file directly and use the client's local image viewer when available. Return a path and short diagnostics. Avoid passing Base64 through command output or command arguments. A path is useful only where the file is accessible. Use supported attachments for clients without host file access.
+
+In a network-isolated test with managed app-server 0.180.0, a local mock model ran a command during a turn. The producer wrote 730 small lines (53,290 bytes) over roughly a second and exited with code 17. The mock relay delayed acknowledgements by 750 ms. All five unfiltered trials logged a queue-full disconnect. All five batched trials completed with seven output events and identical bytes. All five summary trials completed with one event. Both filtered variants preserved exit code 17. The simpler standalone command interface did not reproduce the same disconnect in the control test.
+
+These are observations from one workload. The included tests cover the filter. The mock relay is separate. It cannot batch model text, change the remote client or prevent a network outage. To stop using it, remove the pipeline and any optional instructions you added.
 
 ## Optional experimental PNG previews
 

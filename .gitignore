@@ -11,3 +11,5 @@
 !/receipts.py
 !/test_receipts.py
 !/test_pages.py
+!/output.py
+!/test_output.py
