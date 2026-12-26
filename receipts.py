@@ -234,11 +234,69 @@ def read_private(prompt):
     return line
 
 
+def summary(report, pending=False):
+    status = report.get("status")
+    if status not in ("ok", "partial"):
+        return {
+            "missing_input": "缺少输入。",
+            "missing_or_invalid_input": "输入缺失或无效。",
+            "thread_not_unique_or_missing": "未找到唯一匹配的对话，队列未查询。",
+            "no_paginated_threads": "未找到匹配的分页对话，队列未查询。",
+            "pending_unavailable": "无法读取待发队列，数量未知。",
+            "history_unavailable": "无法读取历史记录，无法确认匹配情况。",
+        }.get(status, "检查失败，结果未知。")
+
+    def number(value, unit):
+        return f"{value} {unit}" if type(value) is int and value >= 0 else "未知"
+
+    lines = ["检查仅部分完成。"] if status == "partial" else []
+    if pending:
+        total = report.get("pending_inputs")
+        age = "不适用" if type(total) is int and total == 0 else number(report.get("oldest_pending_ms"), "毫秒")
+        lines.extend([
+            f"项目待发 {number(total, '条')}，涉及 {number(report.get('threads_with_pending'), '个对话')}。",
+            f"最长等待时间：{age}。",
+            f"按所在对话最近一轮统计待发输入：运行中 {number(report.get('inputs_in_running_threads'), '条')}，"
+            f"已结束 {number(report.get('inputs_in_finished_threads'), '条')}，"
+            f"状态未知 {number(report.get('inputs_with_unknown_turn'), '条')}。",
+        ])
+    else:
+        count = report.get("recorded")
+        lines.append(f"近 {number(report.get('history_minutes'), '分钟')}内，历史匹配 {number(count, '条')}。")
+        if report.get("queue") == "checked":
+            lines.append(f"当前待发匹配 {number(report.get('pending_matches'), '条')}，"
+                         f"其中疑似重复 {number(report.get('same_input_different_id'), '条')}。")
+        elif report.get("queue") == "not_checked":
+            lines.append("待发队列未查询。")
+        else:
+            lines.append("待发队列查询未完成，匹配数量未知。")
+        latest = report.get("latest")
+        if type(count) is int and count > 0 and isinstance(latest, dict):
+            state = {"inProgress": "运行中", "completed": "已完成", "failed": "失败",
+                     "interrupted": "已中断"}.get(latest.get("turn_status"), "未知")
+            lines.append(f"仅看最新一条历史匹配（所在轮次{state}）："
+                         f"对话创建至首次输入 {number(latest.get('creation_to_first_input_ms'), '毫秒')}，"
+                         f"输入至后续回复 {number(latest.get('later_reply_ms'), '毫秒')}，"
+                         f"输入至后续命令 {number(latest.get('later_command_ms'), '毫秒')}。")
+    return "\n".join(lines)
+
+
+def emit(result, args):
+    if args.summary:
+        print(summary(result, args.pending))
+    elif result["status"] == "missing_or_invalid_input":
+        print('{"status":"missing_or_invalid_input"}')
+    else:
+        print(json.dumps(result, sort_keys=True))
+    return {"ok": 0, "partial": 1}.get(result["status"], 2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd(),
                         help="Exact host working directory (defaults to current directory)")
     parser.add_argument("--minutes", type=int, help="Saved history lookback, 1..1440 (default 30)")
+    parser.add_argument("--summary", action="store_true", help="Show a Chinese summary instead of JSON")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--queue", action="store_true",
                       help="Read exact conversation title first, then the message fragment")
@@ -253,8 +311,7 @@ def main():
             result = pending_summary(ROOT, project)
         except (sqlite3.Error, OSError, OverflowError, ValueError, RuntimeError, TypeError):
             result = {"status": "pending_unavailable"}
-        print(json.dumps(result, sort_keys=True))
-        return {"ok": 0, "partial": 1}.get(result["status"], 2)
+        return emit(result, args)
     if args.minutes is None:
         args.minutes = 30
     if not 1 <= args.minutes <= 1440:
@@ -263,16 +320,14 @@ def main():
         title = read_private("Exact conversation title: ") if args.queue else None
         needle = read_private("One line from your message: ")
     except (ValueError, EOFError, KeyboardInterrupt, OSError, getpass.GetPassWarning):
-        print('{"status":"missing_or_invalid_input"}')
-        return 2
+        return emit({"status": "missing_or_invalid_input"}, args)
     try:
         project = str(args.project.expanduser().resolve())
         result = asyncio.run(check(ROOT, project, needle, args.minutes, title))
     except (sqlite3.Error, ValueError, KeyError, TypeError, OSError, OverflowError,
             RecursionError, AttributeError, RuntimeError):
         result = {"status": "history_unavailable"}
-    print(json.dumps(result, sort_keys=True))
-    return {"ok": 0, "partial": 1}.get(result["status"], 2)
+    return emit(result, args)
 
 
 if __name__ == "__main__":
