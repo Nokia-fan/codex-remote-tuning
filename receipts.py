@@ -37,6 +37,50 @@ def find_threads(root, project, title):
         return db.execute(sql, params).fetchall()
 
 
+def pending_summary(root, project):
+    """Read only queue metadata and the latest turn state. No RPC or message text."""
+    threads = find_threads(root, project, None)
+    if not threads:
+        return {"status": "no_paginated_threads"}
+    pending = {}
+    with closing(connect(root, "queue_1.sqlite")) as db:
+        db.execute("BEGIN")
+        for thread, _ in threads:
+            row = db.execute("""
+                SELECT count(*), min(created_at_ms), max(created_at_ms),
+                       count(CASE WHEN typeof(created_at_ms) = 'integer' THEN 1 END)
+                FROM queued_items WHERE thread_id=?""", (thread,)).fetchone()
+            if row[0]:
+                pending[thread] = row
+
+    now = time.time_ns() // 1_000_000
+    total = sum(row[0] for row in pending.values())
+    valid = all(n == good and 0 < first <= last <= now
+                for n, first, last, good in pending.values())
+    oldest = now - min(row[1] for row in pending.values()) if pending and valid else None
+    active = done = 0
+    if pending:
+        try:
+            with closing(connect(root, "thread_history_1.sqlite")) as db:
+                db.execute("BEGIN")
+                for thread, (count, *_) in pending.items():
+                    row = db.execute("""
+                        SELECT status FROM thread_turns WHERE thread_id=?
+                        ORDER BY rollout_ordinal DESC LIMIT 1""", (thread,)).fetchone()
+                    if row and row[0] == "inProgress":
+                        active += count
+                    elif row and row[0] in STATES:
+                        done += count
+        except sqlite3.Error:
+            # Keep the independent queue count. Do not classify a partial turn scan.
+            active = done = 0
+    unknown = total - active - done
+    return dict(status="ok" if valid and not unknown else "partial",
+                pending_inputs=total, threads_with_pending=len(pending),
+                oldest_pending_ms=oldest, inputs_in_running_threads=active,
+                inputs_in_finished_threads=done, inputs_with_unknown_turn=unknown)
+
+
 def matches(parts, needle):
     if not isinstance(parts, list):
         raise ValueError
@@ -194,10 +238,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd(),
                         help="Exact host working directory (defaults to current directory)")
-    parser.add_argument("--minutes", type=int, default=30, help="Saved history lookback, 1..1440")
-    parser.add_argument("--queue", action="store_true",
-                        help="Read exact conversation title first, then the message fragment")
+    parser.add_argument("--minutes", type=int, help="Saved history lookback, 1..1440 (default 30)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--queue", action="store_true",
+                      help="Read exact conversation title first, then the message fragment")
+    mode.add_argument("--pending", action="store_true",
+                      help="Project queue age and turn states only, no prompt or RPC")
     args = parser.parse_args()
+    if args.pending:
+        if args.minutes is not None:
+            parser.error("--pending always covers the current queue. Omit --minutes")
+        try:
+            project = str(args.project.expanduser().resolve())
+            result = pending_summary(ROOT, project)
+        except (sqlite3.Error, OSError, OverflowError, ValueError, RuntimeError, TypeError):
+            result = {"status": "pending_unavailable"}
+        print(json.dumps(result, sort_keys=True))
+        return {"ok": 0, "partial": 1}.get(result["status"], 2)
+    if args.minutes is None:
+        args.minutes = 30
     if not 1 <= args.minutes <= 1440:
         parser.error("--minutes must be in 1..1440")
     try:

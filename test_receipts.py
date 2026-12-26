@@ -192,6 +192,103 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     r.read_private("prompt")
 
+    def queue_db(self, rows):
+        # No payload column. The summary must not need one.
+        with contextlib.closing(sqlite3.connect(self.root / "queue_1.sqlite")) as db:
+            db.execute("CREATE TABLE queued_items(thread_id TEXT, created_at_ms)")
+            db.executemany("INSERT INTO queued_items VALUES (?, ?)", rows)
+            db.commit()
+
+    def latest_states(self):
+        with contextlib.closing(sqlite3.connect(self.history)) as db:
+            db.execute("ALTER TABLE thread_turns ADD COLUMN rollout_ordinal INTEGER")
+            db.execute("UPDATE thread_turns SET rollout_ordinal=6")
+            db.executemany("INSERT INTO thread_turns VALUES (?, ?, ?, ?)", [
+                ("a", "older", "completed", 2),
+                ("d", "newer", "interrupted", 20),
+                ("d", "older", "inProgress", 10)])
+            db.commit()
+
+    def run_pending(self):
+        output = io.StringIO()
+        with patch.object(r, "ROOT", self.root), patch.object(sys, "argv", [
+                "receipts.py", "--pending", "--project", PROJECT]), \
+                patch.object(r, "read_private", side_effect=AssertionError), \
+                patch.object(r, "queue_snapshot", side_effect=AssertionError), \
+                patch.object(time, "time_ns", return_value=self.now * 1_000_000), \
+                contextlib.redirect_stdout(output):
+            code = r.main()
+        for secret in (TITLE, TEXT, PROJECT, "private-id"):
+            self.assertNotIn(secret, output.getvalue())
+        return code, json.loads(output.getvalue())
+
+    def test_pending_scopes_age_and_latest_turn(self):
+        self.latest_states()
+        with contextlib.closing(sqlite3.connect(self.state)) as db:
+            db.execute("INSERT INTO threads VALUES('d', 1, 'paginated', ?, ?, NULL, 0)",
+                       (PROJECT, TITLE))
+            db.execute("INSERT INTO threads VALUES('e', 1, 'legacy', ?, ?, NULL, 0)",
+                       (PROJECT, TITLE))
+            db.commit()
+        self.queue_db([("a", self.now-5000), ("a", self.now-1000), ("b", 1),
+                       ("c", 2), ("d", self.now-2000), ("e", 3)])
+        code, report = self.run_pending()
+        self.assertEqual(code, 0)
+        self.assertEqual(report, dict(status="ok", pending_inputs=3, threads_with_pending=2,
+                                     oldest_pending_ms=5000, inputs_in_running_threads=2,
+                                     inputs_in_finished_threads=1, inputs_with_unknown_turn=0))
+
+    def test_pending_unknown_project_is_not_an_empty_queue(self):
+        self.queue_db([])
+        self.assertEqual(r.pending_summary(self.root, PROJECT + "/child"),
+                         {"status": "no_paginated_threads"})
+
+    def test_pending_missing_queue_is_not_an_empty_queue(self):
+        self.assertEqual(self.run_pending(), (2, {"status": "pending_unavailable"}))
+        self.assertFalse((self.root / "queue_1.sqlite").exists())
+
+    def test_pending_missing_history_retains_count(self):
+        self.queue_db([("a", self.now-100)])
+        self.history.unlink()
+        code, result = self.run_pending()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["pending_inputs"], 1)
+        self.assertEqual(result["inputs_with_unknown_turn"], 1)
+        self.assertEqual(result["inputs_in_running_threads"], 0)
+        self.assertFalse(self.history.exists())
+
+    def test_pending_no_rows_does_not_require_history(self):
+        self.queue_db([("b", self.now-10)])
+        self.history.unlink()
+        code, result = self.run_pending()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["pending_inputs"], 0)
+        self.assertIsNone(result["oldest_pending_ms"])
+        self.assertFalse(self.history.exists())
+
+    def test_pending_bad_clock_keeps_count_and_turn(self):
+        self.latest_states()
+        self.queue_db([("a", self.now + 1), ("a", self.now-15)])
+        code, result = self.run_pending()
+        self.assertEqual(code, 1)
+        self.assertIsNone(result["oldest_pending_ms"])
+        self.assertEqual(result["inputs_in_running_threads"], 2)
+
+    def test_pending_missing_or_invalid_timestamp(self):
+        self.latest_states()
+        self.queue_db([("a", self.now - 1), ("a", None), ("a", "invalid")])
+        code, result = self.run_pending()
+        self.assertEqual(code, 1)
+        self.assertIsNone(result["oldest_pending_ms"])
+        self.assertEqual(result["pending_inputs"], 3)
+
+    def test_pending_rejects_message_filters(self):
+        for extra in (["--queue"], ["--minutes", "30"]):
+            with patch.object(sys, "argv", ["receipts.py", "--pending", *extra]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+                r.main()
+            self.assertEqual(err.exception.code, 2)
+
     async def test_missing_history_is_never_created(self):
         self.history.unlink()
         with self.assertRaises(sqlite3.Error):
