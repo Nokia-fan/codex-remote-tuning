@@ -4,7 +4,7 @@
 
 平板显示连接失效时，电脑仍可能显示 `connected`。这套非官方工具分别检查模型选择器、历史分页、断开告警和消息是否已到电脑。也可以合并命令输出，减少通知数量。所有脚本运行在已配对的 Linux 主机，手机和平板无需安装软件。
 
-**发送超时后，先核对对话和待发消息。** 发布、部署和改文件等操作要避免重复执行。诊断脚本不会发送、重试或删除消息，也不会安装服务、开放端口、登录、修改代理或上报数据。文末的实验性图片预览涉及写入风险。
+**发送超时后，先核对对话和待发消息。** 发布、部署和改文件等操作要避免重复执行。诊断脚本不会发送、重试或删除消息，也不会安装服务、开放端口、登录、修改代理或上报数据。文末的命令和图片缓存实验涉及写入风险。
 
 ## 三分钟开始检查
 
@@ -17,6 +17,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
+.venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
 .venv/bin/python -IB test_output.py
@@ -173,6 +174,26 @@ python3 -c 'for i in range(3000): print("line", i)' 2>&1 | python3 -IB output.py
 隔离测试使用托管版 app-server 0.180.0，在模拟模型的一轮对话内执行命令。命令用约一秒输出 730 行短文本，共 53,290 字节，故意以 17 退出。模拟中继将确认延迟设为 750 毫秒。原始输出的 5 次测试均出现队列满断开。合并模式 5 次均完成，每次 7 条输出通知，内容逐字节一致。摘要模式 5 次均完成，每次 1 条通知。两种模式都保留了退出码 17。单独调用命令接口的对照实验没有复现相同断开。
 
 结果只代表这组负载。仓库单元测试验证过滤器，未包含模拟中继。它无法合并模型回复、改变移动端行为或防止网络中断。停用时去掉管道和自行添加的对应指令即可。
+
+## 实验性长命令去重
+
+有些已完成命令会保存两份相同的脚本，一份在完整命令里，另一份在[分页历史](https://developers.openai.com/codex/app-server/)的 `unknown` 动作解析里。以后写大段内容优先使用文件编辑和短命令。对现有历史，可用 `actions.py status` 只读估算所有项目中重复动作的大小。统计口径为符合条件的记录 JSON，实际网络流量另测。
+
+**写入和恢复都会修改内部 SQLite 分页缓存，有数据损坏风险。先用独立一致备份在隔离副本验证。** 使用普通用户、可信代码、托管版 0.180.0、完全匹配的表结构及本地 WAL 存储，保留至少 6 GiB 空间。`actions.py` 和 `preview.py` 放在同一目录。操作前停止其他预览写入，无需安装图片编码器。升级前先恢复。
+
+- 仅手动单次运行。跳过归档、旧格式、缺少会话文件或有运行中任务的对话。要求原始会话文件正常、轮次已完成、Bash 命令成功，并且唯一的 `unknown` 动作与命令中的长脚本一致。脚本至少 8,192 个字符，记录最多 768 KiB。
+- 只清空该条重复的动作解析列表，部分客户端可能少一个动作标签。完整命令、输出、退出码、聊天文字、会话原件、顺序及分页键保留。工具不会执行历史命令。隔离模拟中，一条分页响应从 143,407 字节降至 72,351 字节，冷加载、续接和逐字节恢复均通过。平板显示效果仍需实测。
+
+```sh
+.venv/bin/python -IB actions.py status
+# 首次只在隔离副本验证，每次处理要用新的批次名
+.venv/bin/python -IB actions.py apply --batch check1 --allow-cache-write
+.venv/bin/python -IB actions.py verify --batch check1
+.venv/bin/python -IB actions.py restore --batch check1 --allow-cache-write
+.venv/bin/python -IB actions.py verify --batch check1
+```
+
+保留经过验证的程序和私有恢复清单 `~/.local/state/codex-remote-tuning/actions-check1.json`。清单只保存内部定位字段和摘要，不保存脚本和输出。写入前从保留的完整命令重建原记录并校验，先保存清单，再逐条比较，遇到变动就跳过。清单不能找回已删除的命令，也不能代替完整备份。`packed` 表示可按摘要重建，`original` 表示原样或已恢复。无候选时不会创建清单。退出码 3 表示写锁冲突，4 表示有跳过项，78 表示保护检查失败。中断后用原批次名复查。不要上传清单或数据库。
 
 ## 实验性图片预览
 

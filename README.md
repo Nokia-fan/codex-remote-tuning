@@ -4,7 +4,7 @@
 
 A mobile client can lose a connection while its host still reports `connected`. This independent toolkit checks the local model picker, history page timing, disconnect warnings and whether a message reached the host. It can also batch command output to reduce notification volume. Run it on the paired Linux host. The phone needs no software changes.
 
-**If a send times out, check the conversation and pending inputs before retrying.** Publishing, deploying or modifying files twice may have consequences. These diagnostics never send, retry or delete a message. They add no service, listener, login, proxy, telemetry or upload. The optional preview experiment below has separate write risks. This project is unaffiliated with OpenAI.
+**If a send times out, check the conversation and pending inputs before retrying.** Publishing, deploying or modifying files twice may have consequences. These diagnostics never send, retry or delete a message. They add no service, listener, login, proxy, telemetry or upload. The optional command and image cache experiments below have separate write risks. This project is unaffiliated with OpenAI.
 
 ## Quick start
 
@@ -17,6 +17,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
+.venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
 .venv/bin/python -IB test_output.py
@@ -175,6 +176,26 @@ For screenshots, save the file directly and use the client's local image viewer 
 In a network-isolated test with managed app-server 0.180.0, a local mock model ran a command during a turn. The producer wrote 730 small lines (53,290 bytes) over roughly a second and exited with code 17. The mock relay delayed acknowledgements by 750 ms. All five unfiltered trials logged a queue-full disconnect. All five batched trials completed with seven output events and identical bytes. All five summary trials completed with one event. Both filtered variants preserved exit code 17. The simpler standalone command interface did not reproduce the same disconnect in the control test.
 
 These are observations from one workload. The included tests cover the filter. The mock relay is separate. It cannot batch model text, change the remote client or prevent a network outage. To stop using it, remove the pipeline and any optional instructions you added.
+
+## Optional experiment for large command pages
+
+A completed command can contain its script twice, in the command itself and in a best-effort `unknown` action in the [app-server history](https://developers.openai.com/codex/app-server/). For new work, prefer file edits and short invocations. For existing history, `actions.py status` estimates the bytes spent on redundant actions. It checks all projects and only reads local files. The totals represent candidate item JSON, not measured network traffic.
+
+**Risk of data loss.** Apply and restore write to an undocumented SQLite projection. Try them on an isolated copy with a consistent independent backup first. Use the ordinary local user, a trusted checkout and managed 0.180.0 with the exact tested schema, WAL storage and at least 6 GiB free. Keep `actions.py` and `preview.py` together. Stop other preview writers for the operation. No image encoder is needed. Restore before upgrading.
+
+- This one-shot operation skips archived, legacy, missing and busy conversations. It requires a regular local session file, a completed turn, a successful Bash command, and exactly one derived `unknown` action matching the long script. Scripts must have at least 8,192 characters. Records over 768 KiB are excluded.
+- Only that redundant action list becomes empty. Some clients may display fewer action labels. The full command, output, exit code, conversation text, original session file, order and pagination keys stay intact. No commands are executed. An isolated simulated turn reduced one history response from 143,407 to 72,351 bytes. Cold reads, continuation and byte-exact restoration passed. Tablet rendering remains unverified.
+
+```sh
+.venv/bin/python -IB actions.py status
+# Isolated copy only for the first round trip. Pick a new batch name each time.
+.venv/bin/python -IB actions.py apply --batch check1 --allow-cache-write
+.venv/bin/python -IB actions.py verify --batch check1
+.venv/bin/python -IB actions.py restore --batch check1 --allow-cache-write
+.venv/bin/python -IB actions.py verify --batch check1
+```
+
+Keep the private undo index at `~/.local/state/codex-remote-tuning/actions-check1.json` and the tested code. The index stores internal row keys and digests without scripts or outputs. The tool validates reconstruction from the preserved command before changing a row, saves the index first, and skips diverging records. This index cannot recover a deleted command or replace a full backup. Verification reports `packed` for entries that can be reconstructed and `original` for unchanged or restored entries. No candidates means no new index. Exit codes 3, 4 and 78 indicate a competing writer, skipped entries and a guard failure. Recheck the batch after interruptions. Never publish the index or any database.
 
 ## Optional experimental PNG previews
 

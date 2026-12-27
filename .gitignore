@@ -14,3 +14,5 @@
 !/output.py
 !/test_output.py
 !/test_receipt_summary.py
+!/actions.py
+!/test_actions.py
