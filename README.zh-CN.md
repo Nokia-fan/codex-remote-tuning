@@ -17,6 +17,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
+python3 -IB test_pressure.py
+python3 -IB test_space.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
@@ -97,6 +99,39 @@ python3 -IB receipts.py --pending --all-projects --compare-saved --summary
 | `max_after_read_ms`、`max_before_prepare_ms` | 从读完到写完的最大间隔，以及准备发送前的最大估算耗时。后者逐条扣除同一页的[准备与写入时间](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs)，跳过缺项和负值。有效样本数见 `before_prepare_samples`。其中可能包含调度和排队，不能定位特定队列，也无法测量移动端接收和显示。 |
 
 `wire_bytes` 是日志中的分页传输总字节数。`max_bytes`、`max_read_ms`、`max_prepare_ms`、`max_write_ms` 可能来自不同请求，不要直接相减。
+
+### 附件失败时先核对临时空间
+
+即使文件系统显示有空闲空间，当前账户的配额也可能已经用完。请用运行 Codex 的普通用户在主机上检查。如果服务另设了临时目录，也要单独检查实际目录。
+
+```sh
+python3 -IB space.py --directory /tmp
+python3 -IB space.py --directory "$HOME" --min-mib 6144
+```
+
+`space.py` 读取文件系统统计，在内核支持的原生 x86-64 Linux 上还会尝试[只读查询用户配额](https://man7.org/linux/man-pages/man2/quotactl.2.html)。它不创建测试文件，不改配额，不清理目录。可用空间估计取文件系统剩余量与用户剩余配额的较小值，软限制按保守值计算。配额返回空值，表示没读到可用的限制值。用户组、项目配额、权限、并发占用和容器策略仍可能阻止写入，`above_threshold` 不能保证写入成功。
+
+退出码 1 表示空间不足或文件节点用尽，2 表示目录无法检查或参数无效。默认提醒线为 512 MiB，可以调整。第二条示例检查可选预览实验要求的 6 GiB 余量。大型构建请在合适的磁盘上新建私有工作目录，验证交付后只回收本次创建且确认可丢弃的文件。避免批量清空共享临时目录。
+
+### 检查发往本机代理的数据是否积压
+
+如果 Linux 上的 Codex 显式使用 `127.0.0.1` 代理，可选用这项检查。需要 iproute2 提供的 `ss`。把示例端口 3322 换成实际本机端口。在两个终端同时运行，期间照常切换对话或启动任务。
+
+```sh
+python3 -IB pressure.py --port 3322 --watch-seconds 90 --by-minute
+# 另一终端
+python3 -IB pages.py --watch-seconds 90 --by-minute
+```
+
+`pressure.py` 每秒左右读取一次内核 TCP 统计，最长一小时。只匹配进程名 `codex` 和指定的 IPv4 回环目的端口，可用 `--pid` 加进程号进一步限定。脚本不发网络请求，不抓取传输内容，不改设置。输出不含地址和进程号。
+
+按相同的 UTC 分钟对照两份结果。先看 `visible_samples`，为零表示没有可测的匹配连接。透明代理、IPv6、进程名不同或权限受限均可能导致这种情况。退出码 1 表示采集不全或没有可见连接，2 表示无法采样或参数有误。
+
+- `peak_sendq_bytes` 是单连接发送队列峰值，`peak_total_sendq_bytes` 是同一采样时刻各连接队列之和的峰值。
+- `high_samples` 统计至少一条连接积压达到 128 KiB 的采样次数，`multiple_high_samples` 要求同一时刻至少两条。连续达到阈值的最长采样次数为 `longest_high_run`，期间可能换过连接。128 KiB 是观察用的参考值，与应用层消息队列容量无关。
+- 如果积压恰好伴随历史页读完后长时间等待或断开，比较空闲时和多路上传时的表现。统计无法识别哪条连接属于平板，也无法确定具体服务商的责任或消息是否送达。采样间隙仍可能错过短时尖峰。
+
+在获准测试代理时，保持服务器和证书校验不变。用模拟数据并发上传，交替复测已有连接和新连接的小请求耗时。核对上传字节、其他应用的分流、故障切换和回退，再决定是否采用。独立连接池有机会减少共用连接的排队，也会增加资源占用，实际带宽仍有上限。本仓库不包含代理变更脚本和特定服务商配置。
 
 ### 回复文字也会占用发送队列
 

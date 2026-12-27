@@ -16,3 +16,7 @@
 !/test_receipt_summary.py
 !/actions.py
 !/test_actions.py
+!/pressure.py
+!/test_pressure.py
+!/space.py
+!/test_space.py

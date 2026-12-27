@@ -17,6 +17,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
+python3 -IB test_pressure.py
+python3 -IB test_space.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
@@ -97,6 +99,39 @@ A snapshot covers 1–1440 minutes. If logs roll quickly, run the foreground wat
 | `max_after_read_ms`, `max_before_prepare_ms` | Longest matched interval and longest estimated time before preparation. The second subtracts [preparation and write times](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs) on each individual page, skipping missing or negative estimates. `before_prepare_samples` gives the eligible count. That interval can include scheduling and queueing. It cannot isolate one queue or measure delivery or rendering. |
 
 `wire_bytes` totals logged page payloads. The peaks `max_bytes`, `max_read_ms`, `max_prepare_ms` and `max_write_ms` may come from different requests. Avoid subtracting independent maxima.
+
+### Check temporary storage before retrying an attachment
+
+An account can reach a user quota while the filesystem still has free space. On the host, run the following as the account running Codex. Check the actual temporary directory separately if the service uses a different one.
+
+```sh
+python3 -IB space.py --directory /tmp
+python3 -IB space.py --directory "$HOME" --min-mib 6144
+```
+
+`space.py` reads filesystem statistics and, on native x86-64 Linux with a compatible kernel, attempts a read-only [user quota query](https://man7.org/linux/man-pages/man2/quotactl.2.html). It does not allocate a test file, change quotas or clean directories. The estimate uses the smaller of available filesystem space and remaining user quota, counting a soft limit conservatively. A null quota means no usable limit was reported. Group limits, project quotas, permissions, other tasks and container policies can still prevent writes. `above_threshold` cannot guarantee a write will succeed.
+
+Exit code 1 flags a low estimate or exhausted inodes, 2 means the directory could not be checked or the arguments were invalid. The default 512 MiB warning is adjustable. The second example checks the 6 GiB reserve used by the optional preview experiment. For large builds, use a private scratch directory on a suitable volume, verify the deliverables and remove only disposable files from that run. Avoid bulk deletion in shared temporary directories.
+
+### Check for a backlog at the local proxy
+
+Use this optional check on Linux when Codex explicitly connects to a proxy at `127.0.0.1`. It requires `ss` from iproute2. Replace 3322 with the actual local proxy port. In two terminals, run the checks at the same time while switching conversations or starting a normal task.
+
+```sh
+python3 -IB pressure.py --port 3322 --watch-seconds 90 --by-minute
+# In a second terminal
+python3 -IB pages.py --watch-seconds 90 --by-minute
+```
+
+`pressure.py` reads kernel TCP metadata about once a second for up to an hour. It makes no network requests, captures no payloads and changes no settings. It matches the process name `codex` and the chosen IPv4 loopback destination. To restrict the check to one process, add `--pid` followed by its process ID. The JSON omits socket addresses and process IDs.
+
+Compare the same UTC minutes. Check `visible_samples` first. A zero count means the probe had no matching sockets to measure. Transparent routing, IPv6, a different executable name and restricted process visibility can all cause this. Exit code 1 means partial coverage or no visible sockets. Code 2 means the tool could not sample or the arguments were invalid.
+
+- `peak_sendq_bytes` is the largest observed queue for one socket. `peak_total_sendq_bytes` sums queues at each sample and reports the largest simultaneous total.
+- `high_samples` counts samples with at least one socket at or above 128 KiB. `multiple_high_samples` requires two or more. `longest_high_run` counts consecutive observations, which can involve different sockets. The threshold is a diagnostic convention, independent of the app's message queue capacity.
+- If queues build while `pages.py` shows fast reads followed by long waits or disconnects, compare quiet periods with concurrent uploads. These aggregate samples cannot identify the mobile connection, attribute delay to a particular provider, or prove delivery. A clean sample can miss a brief spike.
+
+When testing an approved proxy, keep the endpoint and certificate checks unchanged. Compare repeated, interleaved trials with small HTTPS requests on existing and new connections during synthetic uploads. Verify the uploaded byte counts, unrelated traffic, fallback and rollback before adopting a change. A separate connection pool can reduce competition on a shared connection. Extra connections also consume resources and cannot increase the underlying link capacity. No proxy changes or provider-specific settings are bundled here.
 
 ### When reply text fills the queue
 
