@@ -66,6 +66,80 @@ class LogTests(unittest.TestCase):
             self.assertEqual(a[key], 1)
         self.assertNotIn("private", json.dumps(a))
 
+    def test_two_warnings_one_recovery_across_minutes(self):
+        self.row(58, p.TRANSPORT, p.WS_CLOSE, "WARN", ns=900_000_000)
+        self.row(59, p.TRANSPORT, p.WS_STOP, "WARN")
+        self.row(62, p.TRANSPORT, p.WS_UP + " private-url", "INFO", ns=25_000_000)
+        a = p.snapshot(self.root, 0, 90, True)
+        self.assertEqual((a["transport_warnings"], a["queue_disconnects"]), (2, 0))
+        self.assertEqual((a["ws_reader_disconnects"], a["ws_close_frames"]), (1, 1))
+        self.assertEqual((a["ws_writer_stops"], a["ws_connected"]), (1, 1))
+        self.assertEqual((a["ws_recoveries"], a["max_ws_recovery_ms"]), (1, 3125))
+        first, last = a["minutes"].values()
+        self.assertEqual((first["ws_close_frames"], first["ws_recoveries"]), (1, 0))
+        self.assertEqual((last["ws_close_frames"], last["ws_recoveries"]), (0, 1))
+        self.assertNotIn("private", json.dumps(a))
+        with patch.object(p.time, "time", return_value=90):
+            self.assertEqual(p.history(self.root), ([], 2))
+
+    def test_transport_classification_and_unknown_error(self):
+        for i, msg in enumerate([p.WS_IDLE, p.WS_PONG, p.WS_READER + "private reason"]):
+            self.row(i*20, p.TRANSPORT, msg, "ERROR")
+            self.row(i*20+1, p.TRANSPORT, p.WS_UP, "INFO")
+        self.row(44, p.TRANSPORT, "private " + p.WS_UP, "INFO")
+        self.row(45, p.TRANSPORT, p.WS_PONG, "DEBUG")
+        self.row(46, p.TRANSPORT, "private warning", "WARN")
+        a = p.snapshot(self.root, 0, 50)
+        self.assertEqual((a["transport_warnings"], a["ws_reader_disconnects"]), (4, 3))
+        self.assertEqual((a["ws_idle_timeouts"], a["ws_pong_timeouts"]), (1, 1))
+        self.assertEqual((a["ws_close_frames"], a["ws_writer_stops"]), (0, 0))
+        self.assertEqual((a["ws_recoveries"], a["ws_connected"]), (3, 3))
+
+    def test_sql_restricts_remote_transport_fields(self):
+        self.row(10, p.TRANSPORT, p.WS_READER + "private-error", "WARN")
+        self.row(11, p.TRANSPORT, p.WS_UP + " private-url private-id", "INFO")
+        report = p.Report()
+        with p.database(self.root) as db, patch.object(report, "add", wraps=report.add) as add:
+            p.read_events(db, report, 0, 20)
+            self.assertEqual([c.args[-1] for c in add.call_args_list], [p.WS_READER, p.WS_UP])
+
+    def test_no_pair_for_missing_process(self):
+        self.path.unlink()
+        self.make_log(False)
+        self.row(1, p.TRANSPORT, p.WS_CLOSE, "WARN", process=None)
+        self.row(2, p.TRANSPORT, p.WS_UP, "INFO", process=None)
+        result = p.snapshot(self.root, 0, 5)
+        self.assertEqual((result["ws_close_frames"], result["ws_connected"]), (1, 1))
+        self.assertEqual(result["ws_recoveries"], 0)
+        self.assertIsNone(result["max_ws_recovery_ms"])
+
+    def test_unrelated_or_ambiguous_disconnects_are_not_paired(self):
+        self.row(1, p.TRANSPORT, p.WS_CLOSE, "WARN")
+        self.row(2, p.TRANSPORT, p.WS_UP, "INFO", process="different")
+        self.row(3, p.TRANSPORT, p.WS_PONG, "WARN")
+        self.row(4, p.TRANSPORT, p.WS_UP, "INFO")
+        self.row(5, p.TRANSPORT, p.WS_IDLE, "WARN")
+        self.row(186, p.TRANSPORT, p.WS_UP, "INFO")
+        self.row(187, p.TRANSPORT, p.WS_STOP, "WARN")
+        self.row(188, p.TRANSPORT, p.WS_UP, "INFO")
+        result = p.snapshot(self.root, 0, 200)
+        self.assertEqual((result["ws_reader_disconnects"], result["ws_connected"]), (3, 4))
+        self.assertEqual(result["ws_recoveries"], 0)
+        self.assertIsNone(result["max_ws_recovery_ms"])
+
+    def test_connection_start_and_incremental_recovery(self):
+        report = p.Report()
+        self.row(2, p.TRANSPORT, p.WS_UP, "INFO")
+        self.row(4, p.TRANSPORT, p.WS_CLOSE, "WARN")
+        with p.database(self.root) as db:
+            p.read_events(db, report, 0, 5, 0)
+        self.row(5, p.TRANSPORT, p.WS_UP, "INFO")
+        with p.database(self.root) as db:
+            p.read_events(db, report, 0, 10, 2)
+        a = report.result(10)
+        self.assertEqual((a["ws_connected"], a["ws_recoveries"]), (2, 1))
+        self.assertEqual(a["max_ws_recovery_ms"], 1000)
+
     def test_snapshot_includes_nonpositive_ids(self):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             db.executemany("INSERT INTO logs VALUES (?, 60, 0, ?, 'WARN', ?, NULL)",

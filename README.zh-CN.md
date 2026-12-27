@@ -91,6 +91,9 @@ python3 -IB receipts.py --pending --all-projects --compare-saved --summary
 |---|---|
 | `queue_disconnects` | 明确记录的[发送队列满断开](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/transport.rs)，可能来自任一客户端。这条队列发送回复和通知，和待发用户消息分开统计。 |
 | `transport_warnings`、`resume_events` | 远程 WebSocket 的非分页写入告警或错误、准备恢复运行中对话的次数。一个连接可能恢复多个对话。 |
+| `ws_reader_disconnects`、`ws_writer_stops` | 读取端断开和写入端停止的告警数。一次断开可能同时记录两条，不能相加当成两次故障。 |
+| `ws_close_frames`、`ws_idle_timeouts`、`ws_pong_timeouts` | 根据[托管版 0.180.0 的读取逻辑](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs#L1206-L1298)，分别统计收到关闭帧、空闲超时和心跳应答超时。收到关闭帧不能说明对方为何关闭。 |
+| `ws_connected`、`ws_recoveries`、`max_ws_recovery_ms` | 主机连接成功次数、配对的重连次数及最长间隔毫秒数。首次连接只计入成功次数。同一进程在一次读取端断开后 180 秒内再次连上才配对。缺少进程标识、配对有歧义、检测到日志重置时不跨段估算。重连耗时记在连接成功的那一分钟，移动端恢复可能更晚。 |
 | `notifications`、`peak_notifications_per_second`、`text_deltas`、`command_deltas` | 全机日志里的[通知事件](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/outgoing_message.rs)总量、单个自然秒峰值、助手文字片段数和命令输出片段数。仅凭峰值无法确认受影响的设备或断开原因。 |
 | `busiest_before_disconnect` | 选择断开前通知最多的一次，汇总它之前的 10 个完整自然秒，断开当秒另列。跨分钟也可统计。`span_seconds` 是时窗与查询范围重叠的秒数，无法保证日志完整。没有捕捉到断开时为 `null`。 |
 | `catalog_warnings`、`model_retries` | 模型目录告警和模型请求重试告警。不能据此判断用户消息重复发送。 |

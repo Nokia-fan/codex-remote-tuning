@@ -21,16 +21,25 @@ LOAD = "thread/items/list page load finished"
 WRITE = "remote control item page write finished"
 FULL = "disconnecting slow connection after outbound queue filled"
 RESUME = "composing running thread resume response"
+WS_UP = "connected to app-server remote control websocket"
+WS_READER = "remote control websocket reader disconnected, err: "
+WS_CLOSE = WS_READER + "websocket disconnected"
+WS_IDLE = WS_READER + "remote control websocket idle timeout"
+WS_PONG = WS_READER + "remote control websocket pong timeout"
+WS_STOP = "remote control websocket writer was stopped"
+WS_REASONS = {WS_CLOSE: "ws_close_frames", WS_IDLE: "ws_idle_timeouts",
+              WS_PONG: "ws_pong_timeouts", WS_STOP: "ws_writer_stops"}
 FIELDS = re.compile(r'\b([a-z_]+)="?([^\s",}]+)')
 PAIR_NS = 180 * 10**9
 MAX_PENDING = 4096
 COUNTS = ("retained", "matched", "successful_writes", "slow_pages", "slow_small_pages",
           "before_prepare_samples", "wire_bytes",
           "transport_warnings", "queue_disconnects", "resume_events",
+          "ws_reader_disconnects", "ws_connected", "ws_recoveries", *WS_REASONS.values(),
           "model_retries", "catalog_warnings", "unparsed", "ambiguous_reads",
           "notifications", "text_deltas", "command_deltas", "peak_notifications_per_second")
 PEAKS = ("max_bytes", "max_read_ms", "max_prepare_ms", "max_write_ms",
-         "max_after_read_ms", "max_before_prepare_ms")
+         "max_after_read_ms", "max_before_prepare_ms", "max_ws_recovery_ms")
 
 
 def number(fields, name):
@@ -97,6 +106,8 @@ def summarize(rows):
     for ts, ns, target, message in rows:
         if not message:
             continue
+        if target == TRANSPORT and message.startswith(WS_UP):
+            continue
         if target == TRANSPORT and WRITE not in message:
             warnings += 1
         elif target in (PROCESSOR, TRANSPORT):
@@ -119,6 +130,7 @@ class Report:
         self.total = blank()
         self.minutes = {} if by_minute else None
         self.pending = {}
+        self.ws_pending = {}
         self.per_second = collections.Counter()
         self.text = collections.Counter()
         self.commands = collections.Counter()
@@ -129,7 +141,7 @@ class Report:
     def add(self, ts, ns, process, target, level, message):
         if not isinstance(message, str):
             return
-        delta = None
+        delta = reason = recovery = None
         if target == ROUTER:
             # SQL filters for the exact queue-full warning, excluding other disconnects.
             event = "queue_disconnects"
@@ -150,7 +162,24 @@ class Report:
         elif target.startswith("codex_models_manager::"):
             event = "catalog_warnings"
         elif target == TRANSPORT and WRITE not in message:
-            event = "transport_warnings"
+            stamp = ts * 10**9 + ns
+            if level == "INFO" and message.startswith(WS_UP):
+                event = "ws_connected"
+                prior = self.ws_pending.pop(process, None)
+                if prior is not None and 0 <= stamp - prior <= PAIR_NS:
+                    recovery = (stamp - prior) // 1_000_000
+            elif level in ("WARN", "ERROR"):
+                event = "transport_warnings"
+                reason = WS_REASONS.get(message)
+                if message.startswith(WS_READER):
+                    delta = "ws_reader_disconnects"
+                    if process:
+                        if process not in self.ws_pending and len(self.ws_pending) >= MAX_PENDING:
+                            self.ws_pending.pop(next(iter(self.ws_pending)))
+                        # Two reader exits before a connect leave an ambiguous interval.
+                        self.ws_pending[process] = None if process in self.ws_pending else stamp
+            else:
+                return
         else:
             event = page_event(self.pending, ts * 10**9 + ns, process, target, message)
         if event is None:
@@ -171,8 +200,13 @@ class Report:
                 if event == "notifications":
                     counts["peak_notifications_per_second"] = max(
                         counts["peak_notifications_per_second"], self.per_second[ts])
-                    if delta:
-                        counts[delta] += 1
+                if delta:
+                    counts[delta] += 1
+                if reason:
+                    counts[reason] += 1
+                if recovery is not None:
+                    counts["ws_recoveries"] += 1
+                    counts["max_ws_recovery_ms"] = max(counts["max_ws_recovery_ms"] or 0, recovery)
 
     def before_disconnect(self):
         # Use complete wall-clock seconds. Keep the disconnect second separate,
@@ -210,14 +244,15 @@ class Report:
 # Only request relevant events, never dump the log or a raw error string.
 FILTER = """
  (target=? AND instr(feedback_log_body,?)>0)
- OR (target=? AND (level IN ('WARN','ERROR') OR instr(feedback_log_body,?)>0))
+ OR (target=? AND (level IN ('WARN','ERROR') OR instr(feedback_log_body,?)>0
+                   OR (level='INFO' AND instr(feedback_log_body,?)=1)))
  OR (target=? AND instr(feedback_log_body,?)>0)
  OR (target=? AND instr(feedback_log_body,?)>0)
  OR (level IN ('WARN','ERROR') AND (
      (target=? AND instr(feedback_log_body,?)>0)
      OR target=? OR target GLOB 'codex_models_manager::*'))
 """
-ARGS = (PROCESSOR, LOAD, TRANSPORT, WRITE, LIFECYCLE, RESUME, OUTGOING, NOTICE, ROUTER, FULL, RETRY)
+ARGS = (PROCESSOR, LOAD, TRANSPORT, WRITE, WS_UP, LIFECYCLE, RESUME, OUTGOING, NOTICE, ROUTER, FULL, RETRY)
 
 
 @contextlib.contextmanager
@@ -232,8 +267,10 @@ def database(root):
 def history(root):
     with database(root) as db:
         rows = db.execute(f"""SELECT ts,ts_nanos,target,feedback_log_body FROM logs
-            WHERE ts>=? AND (target=? OR target=?) AND ({FILTER}) ORDER BY ts,ts_nanos,id""",
-            (int(time.time())-900, PROCESSOR, TRANSPORT, *ARGS))
+            WHERE ts>=? AND (target=? OR target=?) AND ({FILTER})
+              AND NOT (target=? AND level='INFO' AND instr(feedback_log_body,?)=1)
+            ORDER BY ts,ts_nanos,id""",
+            (int(time.time())-900, PROCESSOR, TRANSPORT, *ARGS, TRANSPORT, WS_UP))
         return summarize(rows)
 
 
@@ -250,9 +287,15 @@ def read_events(db, report, start, end, after=None):
              WHEN target=? THEN substr(feedback_log_body,instr(feedback_log_body,?),2048)
              WHEN target=? AND instr(feedback_log_body,?)>0
                  THEN substr(feedback_log_body,instr(feedback_log_body,?),2048)
+             WHEN target=? THEN CASE
+                 WHEN level='INFO' THEN ?
+                 WHEN feedback_log_body IN (?,?,?,?) THEN feedback_log_body
+                 WHEN instr(feedback_log_body,?)=1 THEN ?
+                 ELSE '' END
              ELSE '' END
         FROM logs {hint} WHERE ts>=? AND ts<? {cursor_filter} AND ({FILTER}) ORDER BY ts,ts_nanos,id""",
-        (OUTGOING, NOTICE, PROCESSOR, LOAD, TRANSPORT, WRITE, WRITE, *bounds, *ARGS))
+        (OUTGOING, NOTICE, PROCESSOR, LOAD, TRANSPORT, WRITE, WRITE,
+         TRANSPORT, WS_UP, *WS_REASONS, WS_READER, WS_READER, *bounds, *ARGS))
     # Only the incremental batch must be atomic. A mid-fetch failure is retried
     # from the old high-water mark, without counting its first rows twice.
     if after is not None:
@@ -288,6 +331,7 @@ def watch(root, seconds, by_minute=False, interval=2):
                     top = db.execute("SELECT max(id) FROM logs").fetchone()[0] or 0
                     if inode != new_inode or top < last:
                         report.pending.clear()
+                        report.ws_pending.clear()
                         last = 0
                         report.resets += 1
                     inode = new_inode
