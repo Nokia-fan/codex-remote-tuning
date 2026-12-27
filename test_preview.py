@@ -1,4 +1,5 @@
 """Local regression suite. No Codex installation required. All writes use temporary fixtures."""
+from dataclasses import replace
 from pathlib import Path
 import base64
 import contextlib
@@ -118,6 +119,82 @@ class Suite(unittest.TestCase):
             self.sql("update threads set "+column+"=?",(val,),True)
             self.assertFalse(self.s.eligible())
             self.sql("update threads set "+column+"=?",(old,),True)
+
+    def test_all_creators_and_roundtrip(self):
+        self.s = replace(self.s, all_projects=True)
+        for origin in ('codex_cli_rs', 'codex_exec', 'codex_chatgpt_ios_remote',
+                       'codex_chatgpt_android_remote', 'unknown-client', None):
+            with self.subTest(kind=origin):
+                self.sql("update threads set originator=?", (origin,), True)
+                self.assertEqual(self.s.eligible(), [TEST_TH])
+                self.assertEqual(self.s.apply(limit=1)['updated'], 1)
+                self.assertEqual(self.file.read_bytes(), self.png)
+                self.assertEqual(self.s.restore()['restored'], 1)
+                self.assertEqual(self.s.load(self.k), self.before)
+
+    def test_unavailable_rollout_and_scope(self):
+        self.s = replace(self.s, all_projects=True)
+        other = self.home/'outside'
+        other.write_text('unrelated')
+        missing = self.s.home/'sessions'/'unavailable.jsonl'
+        invalid = self.s.home/'sessions'/'invalid.jsonl'
+        invalid.symlink_to(other)
+        empty = self.s.home/'sessions'/'empty.jsonl'
+        empty.touch()
+        for f in (None, str(missing), str(other), str(invalid), str(empty)):
+            self.sql("update threads set rollout_path=?", (f,), True)
+            self.assertFalse(self.s.active(TEST_TH))
+            self.assertFalse(self.s.apply(limit=1)['updated'])
+            self.assertEqual(self.s.load(self.k), self.before)
+
+    def test_archive_during_conversion(self):
+        self.s = replace(self.s, all_projects=True)
+        self.assertTrue(self.s.active(TEST_TH))
+        self.sql("update threads set archived=1", (), True)
+        m.new_vault(self.s.data)
+        self.assertEqual(self.s.convert(self.k)[0], "changed")
+        self.assertEqual(self.s.load(self.k), self.before)
+
+    def test_all_projects_still_ignores_archive_and_legacy(self):
+        store = replace(self.s, all_projects=True)
+        for archived, mode in [(1, "paginated"), (0, "legacy")]:
+            self.sql("update threads set archived=?,history_mode=?", (archived, mode), True)
+            self.assertFalse(store.eligible())
+            self.assertFalse(store.active(TEST_TH))
+            self.assertFalse(store.apply(limit=1)["updated"])
+            self.assertEqual(store.load(self.k), self.before)
+
+    def test_default_rechecks_creator_and_extended_busy(self):
+        self.sql("update threads set originator='codex_exec'", (), True)
+        self.assertFalse(self.s.active(TEST_TH))
+        self.assertFalse(self.s.apply(limit=1)["updated"])
+        exc = sqlite3.OperationalError("busy")
+        exc.sqlite_errorcode = sqlite3.SQLITE_BUSY_SNAPSHOT
+        with unittest.mock.patch.object(m.Store, 'convert', side_effect=exc):
+            self.assertEqual(replace(self.s, all_projects=True).apply(limit=1)["busy"], 1)
+        self.assertEqual(self.s.load(self.k), self.before)
+
+    def test_all_projects_cli_guards(self):
+        import io
+        old_mask = os.umask(0o077)
+        self.addCleanup(os.umask, old_mask)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for mode in ("apply", "watch", "restore"):
+                args = ["preview.py", mode, "--all-projects"]
+                if mode == "restore":
+                    args.append("--allow-cache-write")
+                with unittest.mock.patch.object(sys, "argv", args), self.assertRaises(SystemExit) as error:
+                    m.main()
+                self.assertEqual(error.exception.code, 2)
+        for flags in ([], ["--all-projects"]):
+            with (unittest.mock.patch.object(sys, "argv", ["preview.py", "status", *flags]),
+                  unittest.mock.patch.object(m.os, "getuid", return_value=1000),
+                  unittest.mock.patch.object(m, "managed_version_ok", return_value=True),
+                  unittest.mock.patch.object(m, "Store") as builder):
+                m.main()
+                self.assertIs(builder.call_args.kwargs["all_projects"], bool(flags))
+                builder.return_value.status.assert_called_once()
+                builder.return_value.apply.assert_not_called()
 
     def test_first_image(self):
         self.sql("delete from thread_items where item_type='imageGeneration' and item_id!=?",(self.k[2],))

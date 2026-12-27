@@ -201,6 +201,7 @@ class Store:
     images: Path
     data: Path
     quant: Path
+    all_projects: bool = False
 
     @property
     def dbfile(self):
@@ -218,7 +219,8 @@ class Store:
         with database(self.state) as state:
             rows = state.execute("""SELECT id,originator FROM threads
                 WHERE archived=0 AND history_mode='paginated'""").fetchall()
-        allowed = {k for k, origin in rows if origin in REMOTE and UUID.fullmatch(k)
+        allowed = {k for k, origin in rows if (self.all_projects or origin in REMOTE)
+                   and isinstance(k, str) and UUID.fullmatch(k)
                    and (thread is None or k == thread)}
         with database(self.dbfile) as db:
             check_schema(db)
@@ -279,11 +281,16 @@ class Store:
         with database(self.state) as db:
             row = db.execute("""SELECT originator,rollout_path FROM threads
                 WHERE id=? AND archived=0 AND history_mode='paginated'""", (th,)).fetchone()
-        if not row or row[0] not in REMOTE or not row[1]:
+        if not row or (not self.all_projects and row[0] not in REMOTE):
+            return False
+        if not isinstance(row[1], str) or not row[1]:
             return False
         path = Path(row[1])
-        return (path.is_relative_to(self.images.parent / "sessions") and regular(path)
-                and path.stat().st_size > 0)
+        try:
+            return (path.is_relative_to(self.home / "sessions") and regular(path)
+                    and path.stat().st_size > 0)
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def save(self, key, before, after, source):
         if shutil.disk_usage(self.data).free < MIN_FREE or self.vault.stat().st_size + len(source) > MAX_BACKUP:
@@ -339,7 +346,7 @@ class Store:
                 except (FileNotFoundError, ValueError, subprocess.SubprocessError):
                     counts["skipped"] += 1
                 except sqlite3.OperationalError as exc:
-                    if getattr(exc, "sqlite_errorcode", -1) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    if (getattr(exc, "sqlite_errorcode", -1) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                         raise
                     counts["busy"] += 1
                 if counts["updated"] and counts["updated"] % 100 == 0:
@@ -533,14 +540,18 @@ def main():
     p.add_argument("mode", choices=("status", "apply", "watch", "restore"), nargs="?", default="status")
     p.add_argument("--allow-cache-write", action="store_true",
                    help="Allow experimental changes to local history. Back up first.")
+    p.add_argument("--all-projects", action="store_true",
+                   help="Include eligible paginated chats from any client in status, apply or watch")
     args = p.parse_args()
+    if args.mode == "restore" and args.all_projects:
+        p.error("restore already checks all backed-up entries. Omit --all-projects.")
     if args.mode != "status" and not args.allow_cache_write:
         p.error("Back up first, then explicitly pass --allow-cache-write.")
     if args.mode != "status" and not managed_version_ok(CODEX):
         raise Incompatible()
     if os.getuid() == 0:
         raise Incompatible()
-    s = Store(CODEX, CODEX / "generated_images", DATA, QUANT)
+    s = Store(CODEX, CODEX / "generated_images", DATA, QUANT, all_projects=args.all_projects)
     if args.mode == "status":
         log("known version" if managed_version_ok(CODEX) else "unverified version")
         s.status()

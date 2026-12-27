@@ -93,11 +93,11 @@ A snapshot covers 1–1440 minutes. If logs roll quickly, run the foreground wat
 - `connected` and `model/list` with `ok` show that the host can return a list. Check first-page `count`, `defaults` and `more`. If the picker still spins, reopen it and compare with a second client. The host cannot see the tablet display.
 - For `empty`, `error` or `timeout` compare individual calls. Check workspace, version compatibility and connectivity. For `missing_socket` or `unavailable` check the user, default home, server and aiohttp. Exit codes are 0 for healthy, 1 for abnormal or incomplete and 2 for a missing socket or invalid directory. Preserve active tasks.
 
-### Optional project trial for live media
+### Optional live media settings for one or all projects
 
-Test in a trusted, disposable project first. The development flag below affected **new conversations** in that project on the tested managed server. It can omit media in live notifications, including uploaded images. A client may leave a blank preview. Preserve a working original file link. This setting cannot remove text bursts or guarantee fewer timeouts.
+On managed Codex 0.180.0 this development feature omits media from some live notifications, including uploads. **The client can show blank images.** Keep working links to original files. Text bursts, network failures and slow model responses can still cause delays. You can test this without changing history storage.
 
-Merge just this key into the existing `[features]` section of the [project configuration](https://developers.openai.com/codex/config-basic/) at `.codex/config.toml`. Create the section only if missing. Avoid committing a personal trial to a shared project.
+Choose one [configuration level](https://developers.openai.com/codex/config-basic/). Use `.codex/config.toml` inside a trusted project for a trial or `~/.codex/config.toml` for the user's default across projects. Merge only this key into the existing section. Avoid a second `[features]` header or conflicting project overrides. Keep personal settings out of shared projects.
 
 ```toml
 [features]
@@ -105,12 +105,18 @@ omit_app_server_notification_media = true
 ```
 
 ```sh
+.venv/bin/python -IB picker.py --all-projects
 .venv/bin/python -IB picker.py --project /path/to/project
 ```
 
-Check `config/read.omit_notification_media` in that directory and in an unrelated one. `null` means no explicit boolean was reported. It cannot confirm what an existing conversation uses. Open a new conversation, test a small image and the original link, then compare page and disconnect counts across similar runs. To revert, restore the previous key or remove only the added key and check another new conversation.
+The optional audit reads distinct working directories for non-archived paginated threads in the local `state_5.sqlite`. It checks the default and up to 256 directories, one config request at a time on the same socket within the probe deadline. Only use it with a trusted index and local directories. Output contains counts, never paths or configuration contents.
 
-In an isolated 0.180.0 simulation a 1.90 MB generated PNG took one serialized result notification from 2,529,774 to 402 bytes with the [media filter](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/notification_media.rs). This measured a single payload. Mobile timing and automatic preview recovery remain unverified.
+- `project_media.status=ok` requires a true default and a true flag for every indexed directory. `mixed_or_off` means at least one setting was false or unset. Check one directory with `--project` to see its effective value.
+- Missing directories, no matches, errors or a truncated scan are incomplete. A timeout can leave partial counts. These cases and mixed settings return exit code 1. An unavailable index returns 2. Neither the audit nor a single `config/read` can verify an already loaded conversation.
+
+In an isolated test with a synthetic PNG and a local model simulator, [notification filtering](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/notification_media.rs) reduced a serialized input notification from 1,429,744 to 472 bytes and a generated result from 1,429,622 to 418 bytes. History still returned the full test image with cache conversion off. These are individual payload sizes. Check a new conversation, image display, file links and disconnect counts under similar loads.
+
+In this test, reloading config left already loaded conversations on their old value. New conversations and a previously unloaded conversation used the new value. Merely switching tabs may reuse a loaded conversation. Let active work finish. To undo the change, restore the original key or remove only the added key, then check a new conversation.
 
 ## Privacy and reporting
 
@@ -130,6 +136,10 @@ In a network-isolated copy, 20 concurrent history requests including seven image
 An optional task instruction can reduce streamed text during parallel work.
 
 > During parallel work, summarize results and decisions here. Put long tables, logs and large code listings in files and link to the readable originals. Save screenshots as files and open them directly instead of printing their encoded contents. Include full details here when I request them.
+
+### Heavy CPU contention
+
+On a busy Linux host, compare CPU pressure, local probe latency and network queues. The test host used a modest normal-scheduler priority boost for the verified app-server threads only, with [reset-on-fork](https://man7.org/linux/man-pages/man7/sched.7.html) so spawned builds kept their normal priority. This requires host-specific process checks. These scripts do not change scheduler policy. A fast local probe cannot confirm delivery to a tablet.
 
 ## Reduce bursts from commands and screenshots
 
@@ -170,7 +180,7 @@ These are observations from one workload. The included tests cover the filter. T
 
 **Risk of data loss.** This modifies an undocumented SQLite history projection. Use only on a disposable copy first, with an independent consistent backup. No automatic install. Default status mode is read-only. Do not run alongside a different history writer or another preview installation. The tool refuses root. Only Linux inotify, local WAL storage, managed versions 0.179.0 and 0.180.0 with the exact tested schema are supported. Unknown upgrades can block both conversion and restoration. Restore before upgrading. Never disable version or schema checks just to make it run.
 
-Eligible unarchived paginated mobile-origin chats use inline previews for completed generated PNGs of 512 KiB to 12 MiB that pass file and quality checks. The original file must equal the saved data. The long edge is capped at 640 pixels. The script leaves original files and session logs alone. **Saving from chat on either device may save a smaller, palette-reduced image.** Backups under ~/.local/state/codex-remote-tuning include private PNG bytes and identifiers, survive chat deletion and are not encrypted by this tool. Review retention separately. Conversion stops near 4 GiB backup size or below 6 GiB free.
+By default, eligible unarchived paginated mobile-origin chats use inline previews for completed generated PNGs of 512 KiB to 12 MiB that pass file and quality checks. The original file must equal the saved data. The long edge is capped at 640 pixels. The script leaves original files and session logs alone. **Saving from chat on either device may save a smaller, palette-reduced image.** Backups under ~/.local/state/codex-remote-tuning include private PNG bytes and identifiers, survive chat deletion and are not encrypted by this tool. Review retention separately. Conversion stops near 4 GiB backup size or below 6 GiB free.
 
 Install pngquant from a trusted package source. Verify its provenance independently before pinning the digest. On a local executable filesystem, copy the trusted binary as a regular file owned by you. Set these variables in each shell. No encoder binary is shipped.
 
@@ -186,7 +196,7 @@ mkdir -p "$TMPDIR"
 .venv/bin/python -IB preview.py status
 ```
 
-Expect 16 synthetic tests, no skips. Without the encoder variables the preview suite skips. Use an isolated test account or VM with a compatible copy, no real credentials and the same absolute paths as the original host. Never overwrite a live database to create a fixture. Verify that original PNGs, dimensions, transparency, recent pages and restoration work there before deciding whether to deploy.
+Expect 22 synthetic tests, no skips. Without the encoder variables the preview suite skips. Use an isolated test account or VM with a compatible copy, no real credentials and the same absolute paths as the original host. Never overwrite a live database to create a fixture. Verify that original PNGs, dimensions, transparency, recent pages and restoration work there before deciding whether to deploy.
 
 ```sh
 # One pass, then verify and restore before testing the foreground watcher.
@@ -196,6 +206,8 @@ Expect 16 synthetic tests, no skips. Without the encoder variables the preview s
 # Optional foreground mode. Stop with Ctrl+C before restoring.
 .venv/bin/python -IB preview.py watch --allow-cache-write
 ```
+
+To include conversations created locally and opened later on a paired device, first compare `preview.py status` and `preview.py status --all-projects`. This option widens the client filter across projects. It keeps the archive, pagination, local session file, version, schema, original image and storage guards on writes. Status counts candidates before final file checks. For the wider scope, add `--all-projects` to **each** `apply` or `watch` invocation alongside `--allow-cache-write`. Changing live notifications does not enable this cache option. Restore always checks all backed-up entries, so omit the scope flag on restore.
 
 Stopping the watcher leaves previews in place. Run restore separately. It verifies the backup and only replaces entries still matching the preview digest. Changed or deleted rows are skipped. Exit 3 indicates lock contention, 4 skipped restoration entries, 5 busy one-pass work and 78 a guard failure. Keep backups until verified. The watcher groups ready events by thread and retries late writes with bounded delays. It does not intercept network traffic.
 

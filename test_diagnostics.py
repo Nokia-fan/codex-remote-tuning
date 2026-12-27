@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import sqlite3
 import json
 import sys
 import tempfile
@@ -70,6 +72,100 @@ class TestProbe(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(d, json.dumps(report))
                 self.assertEqual(requests, [{"includeLayers": False, "cwd": str(Path(d)/"private")},
                                             {"includeLayers": False}])
+            finally:
+                await runner.cleanup()
+
+    def test_read_only_distinct_project_roots(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d)/"state.sqlite"
+            with self.assertRaises(OSError):
+                picker.project_roots(state)
+            self.assertFalse(state.exists())
+            with contextlib.closing(sqlite3.connect(state)) as db:
+                db.execute("create table threads (cwd, archived, history_mode)")
+                db.executemany("insert into threads values (?,?,?)", [
+                    ("a", 0, "paginated"), ("a", 0, "paginated"), ("b", 0, "paginated"),
+                    ("old", 1, "paginated"), ("legacy", 0, "legacy")])
+                db.commit()
+            before = state.read_bytes()
+            self.assertEqual(picker.project_roots(state), ["a", "b"])
+            self.assertEqual(state.read_bytes(), before)
+            alias = Path(d)/"symlink"
+            alias.symlink_to(state)
+            with self.assertRaises(OSError):
+                picker.project_roots(alias)
+
+    async def test_project_audit_scopes_and_deadline(self):
+        from aiohttp import web
+
+        seen = []
+        default = True
+
+        async def handler(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                body = json.loads(msg.data)
+                if "id" not in body:
+                    continue
+                cwd = body.get("params", {}).get("cwd")
+                flag = default
+                if cwd is not None:
+                    self.assertEqual(body["method"], "config/read")
+                    self.assertIs(body["params"]["includeLayers"], False)
+                    seen.append(cwd)
+                    name = Path(cwd).name
+                    if name == "timeout":
+                        continue
+                    if name == "error":
+                        await ws.send_json(dict(id=body["id"], error="private"))
+                        continue
+                    flag = {"enabled": True, "disabled": False}.get(name)
+                result = dict(status="connected", data=[{}], config=dict(
+                    features=dict(omit_app_server_notification_media=flag), token="private"))
+                await ws.send_json(dict(id=body["id"], result=result))
+                if cwd is not None:
+                    await ws.send_json(dict(id=body["id"], error="private"))
+            return ws
+
+        with tempfile.TemporaryDirectory() as d:
+            sock = Path(d)/"daemon.sock"
+            app = web.Application()
+            app.router.add_get("/", handler)
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            dirs = {}
+            for name in ("enabled", "disabled", "unset", "error", "timeout"):
+                (Path(d)/name).mkdir()
+                dirs[name] = str(Path(d)/name)
+
+            async def check(roots, status, deadline=3):
+                report = await picker.probe(sock, timeout=deadline, roots=roots)
+                self.assertNotIn("private", json.dumps(report))
+                self.assertNotIn(d, json.dumps(report))
+                self.assertEqual(report["project_media"]["status"], status)
+                return report["project_media"]
+
+            try:
+                await web.UnixSite(runner, str(sock)).start()
+                on = dirs["enabled"]
+                data = await check([on], "ok")
+                self.assertEqual(data["enabled"], 1)
+                self.assertEqual(seen, [on])
+                default = False
+                await check([on], "mixed_or_off")
+                default = True
+                data = await check([on, dirs["disabled"], dirs["unset"]], "mixed_or_off")
+                self.assertEqual((data["enabled"], data["disabled"], data["unset"]), (1, 1, 1))
+                data = await check([dirs["error"], None, str(Path(d)/"missing"), "relative"], "incomplete")
+                self.assertEqual((data["errors"], data["skipped"]), (1, 3))
+                await check([], "incomplete")
+                from unittest.mock import patch
+                with patch.object(picker, "MAX_PROJECTS", 1):
+                    data = await check([on, on], "incomplete")
+                    self.assertTrue(data["truncated"])
+                    self.assertEqual(data["enabled"], 1)
+                await check([dirs["timeout"]], "timeout", deadline=0.4)
             finally:
                 await runner.cleanup()
 
