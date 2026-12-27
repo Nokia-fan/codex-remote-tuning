@@ -37,9 +37,14 @@ def find_threads(root, project, title):
         return db.execute(sql, params).fetchall()
 
 
-def pending_summary(root, project):
-    """Read only queue metadata and the latest turn state. No RPC or message text."""
-    threads = find_threads(root, project, None)
+def pending_summary(root, project, compare=False):
+    """Queue metadata by default. Optional in-memory comparison of selected inputs."""
+    if project is None:
+        with closing(connect(root, "state_5.sqlite")) as db:
+            threads = db.execute("""SELECT id,created_at_ms FROM threads
+                WHERE history_mode='paginated' AND archived=0""").fetchall()
+    else:
+        threads = find_threads(root, project, None)
     if not threads:
         return {"status": "no_paginated_threads"}
     pending = {}
@@ -75,10 +80,83 @@ def pending_summary(root, project):
             # Keep the independent queue count. Do not classify a partial turn scan.
             active = done = 0
     unknown = total - active - done
-    return dict(status="ok" if valid and not unknown else "partial",
-                pending_inputs=total, threads_with_pending=len(pending),
-                oldest_pending_ms=oldest, inputs_in_running_threads=active,
-                inputs_in_finished_threads=done, inputs_with_unknown_turn=unknown)
+    result = dict(status="ok" if valid and not unknown else "partial",
+                  pending_inputs=total, threads_with_pending=len(pending),
+                  oldest_pending_ms=oldest, inputs_in_running_threads=active,
+                  inputs_in_finished_threads=done, inputs_with_unknown_turn=unknown)
+    if compare:
+        try:
+            result["saved_overlap"] = saved_overlap(root, pending, now)
+        except (sqlite3.Error, OSError, TypeError, KeyError, ValueError, AttributeError, RecursionError):
+            result.update(status="partial", saved_overlap=None)
+    return result
+
+
+def saved_overlap(root, pending, now):
+    """Match complete text-bearing inputs in the same thread. Never infer intent."""
+    counts = dict(matching_pending=0, multiple_saved=0, different_client_id=0)
+    if not pending:
+        return counts
+    if sum(row[0] for row in pending.values()) > 40:
+        raise ValueError
+
+    def parts(data):
+        if not matches(data, "") or not any(
+                item["type"] == "text" and item["text"].strip() for item in data):
+            raise ValueError
+        return data
+
+    # Bound per-record and total data fetched from untrusted, evolving schemas.
+    left = 8 * 1024 * 1024
+
+    def decode(raw):
+        nonlocal left
+        if not isinstance(raw, str):
+            raise ValueError
+        left -= len(raw.encode())
+        if left < 0:
+            raise ValueError
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise ValueError
+        return body
+
+    with closing(connect(root, "queue_1.sqlite")) as queue, closing(connect(root, "thread_history_1.sqlite")) as history:
+        queue.execute("BEGIN")
+        history.execute("BEGIN")
+        for thread, (count, first, last, _) in pending.items():
+            queued = queue.execute("""SELECT created_at_ms,
+                CASE WHEN length(cast(payload_json AS BLOB)) <= 262144 THEN payload_json END
+                FROM queued_items WHERE thread_id=? ORDER BY created_at_ms LIMIT 41""", (thread,)).fetchall()
+            if len(queued) != count or queued[0][0] != first or queued[-1][0] != last:
+                raise ValueError
+            inputs = []
+            for _, raw in queued:
+                user = decode(raw)["UserInput"]
+                inputs.append((user.get("client_id"), parts(user["content"])))
+            totals, different = [0] * count, set()
+            rows = history.execute("""SELECT CASE WHEN length(cast(item_json AS BLOB)) <= 262144
+                THEN item_json END FROM thread_items WHERE thread_id=? AND item_type='userMessage'
+                AND created_at_ms BETWEEN ? AND ? ORDER BY rollout_ordinal DESC LIMIT 129""",
+                                   (thread, now - 3600000, now))
+            for index, (raw,) in enumerate(rows):
+                if index >= 128:
+                    raise ValueError
+                saved = decode(raw)
+                client = saved.get("clientId")
+                content = saved["content"]
+                if not matches(content, ""):
+                    continue
+                for i, (other, value) in enumerate(inputs):
+                    if content == value:
+                        totals[i] += 1
+                        if (isinstance(client, str) and client and isinstance(other, str)
+                                and other and client != other):
+                            different.add(i)
+            counts["matching_pending"] += sum(n > 0 for n in totals)
+            counts["multiple_saved"] += sum(n > 1 for n in totals)
+            counts["different_client_id"] += len(different)
+    return counts
 
 
 def matches(parts, needle):
@@ -260,6 +338,16 @@ def summary(report, pending=False):
             f"已结束 {number(report.get('inputs_in_finished_threads'), '条')}，"
             f"状态未知 {number(report.get('inputs_with_unknown_turn'), '条')}。",
         ])
+        if "saved_overlap" in report:
+            overlap = report.get("saved_overlap")
+            if overlap is None:
+                lines.append("待发与历史的内容比对未完成，匹配数量未知。")
+            else:
+                lines.append(f"待发中同一对话近 60 分钟已有相同内容 {overlap['matching_pending']} 条，"
+                             f"其中匹配多条历史 {overlap['multiple_saved']} 条，"
+                             f"匹配不同消息编号 {overlap['different_client_id']} 条。")
+                if overlap["matching_pending"]:
+                    lines.append("先检查已有操作和结果，避免重复执行。文字相同也可能是有意再次发送。")
     else:
         count = report.get("recorded")
         lines.append(f"近 {number(report.get('history_minutes'), '分钟')}内，历史匹配 {number(count, '条')}。")
@@ -293,22 +381,28 @@ def emit(result, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", type=Path, default=Path.cwd(),
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--all-projects", action="store_true", help="Include all projects with --pending")
+    scope.add_argument("--project", type=Path, default=Path.cwd(),
                         help="Exact host working directory (defaults to current directory)")
     parser.add_argument("--minutes", type=int, help="Saved history lookback, 1..1440 (default 30)")
     parser.add_argument("--summary", action="store_true", help="Show a Chinese summary instead of JSON")
+    parser.add_argument("--compare-saved", action="store_true",
+                        help="With --pending, compare text-bearing inputs to the last hour of history in memory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--queue", action="store_true",
                       help="Read exact conversation title first, then the message fragment")
     mode.add_argument("--pending", action="store_true",
-                      help="Project queue age and turn states only, no prompt or RPC")
+                      help="Queue age and turn states, no prompt or RPC")
     args = parser.parse_args()
+    if not args.pending and (args.all_projects or args.compare_saved):
+        parser.error("--all-projects and --compare-saved require --pending")
     if args.pending:
         if args.minutes is not None:
             parser.error("--pending always covers the current queue. Omit --minutes")
         try:
-            project = str(args.project.expanduser().resolve())
-            result = pending_summary(ROOT, project)
+            project = None if args.all_projects else str(args.project.expanduser().resolve())
+            result = pending_summary(ROOT, project, compare=args.compare_saved)
         except (sqlite3.Error, OSError, OverflowError, ValueError, RuntimeError, TypeError):
             result = {"status": "pending_unavailable"}
         return emit(result, args)

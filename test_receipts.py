@@ -282,6 +282,99 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["oldest_pending_ms"])
         self.assertEqual(result["pending_inputs"], 3)
 
+    def payloads(self, rows):
+        self.latest_states()
+        with contextlib.closing(sqlite3.connect(self.history)) as db:
+            db.execute("INSERT INTO thread_turns VALUES ('c','t','completed',1)")
+            db.commit()
+        with contextlib.closing(sqlite3.connect(self.root / "queue_1.sqlite")) as db:
+            db.execute("CREATE TABLE queued_items(thread_id, created_at_ms, payload_json)")
+            db.executemany("INSERT INTO queued_items VALUES (?,?,?)",
+                           [(thread, self.now-1000, json.dumps(item)) for thread, item in rows])
+            db.commit()
+
+    def test_pending_all_only_reads_metadata_by_default(self):
+        self.latest_states()
+        self.queue_db([("a", self.now-5000), ("b", self.now-5000), ("c", self.now-6000)])
+        with patch.object(r, "saved_overlap", side_effect=AssertionError):
+            self.assertEqual(r.pending_summary(self.root, None)["pending_inputs"], 2)
+            self.assertEqual(r.pending_summary(self.root, PROJECT)["pending_inputs"], 1)
+
+    def test_compare_across_projects_counts_inputs_not_pairs(self):
+        self.payloads([("a", {"UserInput": dict(content=PARTS, client_id="client-b")}),
+                       ("b", {"not_read": True}),
+                       ("c", {"UserInput": dict(content=PARTS, client_id="client-a")})])
+        with contextlib.closing(sqlite3.connect(self.history)) as db:
+            db.execute("INSERT INTO thread_items SELECT * FROM thread_items WHERE item_type='userMessage' AND thread_id='a'")
+            db.commit()
+        result = r.pending_summary(self.root, None, compare=True)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["saved_overlap"], dict(matching_pending=2, multiple_saved=1, different_client_id=1))
+        result = r.pending_summary(self.root, PROJECT, compare=True)
+        self.assertEqual(result["saved_overlap"], dict(matching_pending=1, multiple_saved=1, different_client_id=1))
+        out = io.StringIO()
+        with (patch.object(r, "ROOT", self.root), contextlib.redirect_stdout(out),
+              patch.object(sys, "argv", ["receipts.py", "--pending", "--all-projects", "--compare-saved", "--summary"]),
+              patch.object(r, "read_private", side_effect=AssertionError),
+              patch.object(r, "queue_snapshot", side_effect=AssertionError)):
+            self.assertEqual(r.main(), 0)
+        self.assertIn("匹配多条历史 1 条", out.getvalue())
+        for secret in (TEXT, PROJECT, TITLE, "client-a", "client-b", str(self.root)):
+            self.assertNotIn(secret, json.dumps(result) + out.getvalue())
+
+    def test_compare_attachments_and_old_matches_are_excluded(self):
+        extra = PARTS + [dict(type="localImage", path="private")]
+        self.payloads([("a", {"UserInput": dict(content=extra, client_id="client-b")}),
+                       ("c", {"UserInput": dict(content=PARTS, client_id="client-c")})])
+        with contextlib.closing(sqlite3.connect(self.history)) as db:
+            db.execute("UPDATE thread_items SET created_at_ms=? WHERE thread_id='c'", (self.now-3600001,))
+            db.commit()
+        result = r.pending_summary(self.root, None, compare=True)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["saved_overlap"]["matching_pending"], 0)
+
+    def test_compare_no_schema_does_not_hide_metadata(self):
+        self.latest_states()
+        self.queue_db([("a", self.now-200)])
+        result = r.pending_summary(self.root, None, compare=True)
+        self.assertEqual(result["pending_inputs"], 1)
+        self.assertEqual(result["status"], "partial")
+        self.assertIsNone(result["saved_overlap"])
+        self.assertIn("匹配数量未知", r.summary(result, True))
+
+    def test_compare_unknown_or_heavy_inputs_are_incomplete(self):
+        self.payloads([("a", {"UserInput": dict(content=PARTS)})])
+        for item in ({}, {"UserInput": {"content": [{"type": "image"}]}},
+                     {"UserInput": {"content": [{"type": "text", "text": " "}]}},
+                     {"UserInput": {"content": [{"type": "text", "text": "x"*262144}]}}):
+            with contextlib.closing(sqlite3.connect(self.root/"queue_1.sqlite")) as db:
+                db.execute("UPDATE queued_items SET payload_json=?", (json.dumps(item),))
+                db.commit()
+            result = r.pending_summary(self.root, None, compare=True)
+            self.assertEqual(result["status"], "partial")
+            self.assertIsNone(result["saved_overlap"])
+
+    def test_compare_limits_and_changed_snapshot(self):
+        self.payloads([("a", {"UserInput": dict(content=PARTS)})])
+        with self.assertRaises(ValueError):
+            r.saved_overlap(self.root, {"a": (2, self.now-1000, self.now-1000, 2)}, self.now)
+        with self.assertRaises(ValueError):
+            r.saved_overlap(self.root, {"a": (41, self.now-1000, self.now-1000, 41)}, self.now)
+        with contextlib.closing(sqlite3.connect(self.history)) as db:
+            db.executemany("INSERT INTO thread_items VALUES ('a','t',?,'userMessage',?,?)",
+                           [(self.now-20, json.dumps(dict(content=PARTS)), i+50) for i in range(128)])
+            db.commit()
+        result = r.pending_summary(self.root, None, compare=True)
+        self.assertEqual(result["status"], "partial")
+        self.assertIsNone(result["saved_overlap"])
+
+    def test_compare_flags_require_pending(self):
+        for flags in (["--compare-saved"], ["--queue", "--all-projects"],
+                      ["--pending", "--project", PROJECT, "--all-projects"]):
+            with (patch.object(sys, "argv", ["receipts.py", *flags]),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                r.main()
+
     def test_pending_rejects_message_filters(self):
         for extra in (["--queue"], ["--minutes", "30"]):
             with patch.object(sys, "argv", ["receipts.py", "--pending", *extra]), \

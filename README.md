@@ -46,9 +46,20 @@ Check the current project queue without providing a title or message. Substitute
 python3 -IB receipts.py --project /path/to/project --pending
 ```
 
-This mode uses only local SQLite metadata for non-archived paginated conversations. It needs no network, running daemon or extra Python modules. It never selects the message body. `pending_inputs` and `threads_with_pending` count pending entries and conversations. `oldest_pending_ms` is the age of the oldest entry. It is null for an empty queue or unreliable timestamps. The other three counts group entries by the latest recorded turn in their conversation, running, finished or unknown. A running turn does not prove that a pending input was processed. An empty queue does not prove that a message arrived. The databases can change between reads.
+By default, this mode uses only local SQLite metadata for non-archived paginated conversations. It needs no network, running daemon or extra Python modules. The metadata check never selects the message body. `pending_inputs` and `threads_with_pending` count pending entries and conversations. `oldest_pending_ms` is the age of the oldest entry. It is null for an empty queue or unreliable timestamps. The other three counts group entries by the latest recorded turn in their conversation, running, finished or unknown. A running turn does not prove that a pending input was processed. An empty queue does not prove that a message arrived. The databases can change between reads.
 
-This is a snapshot of the whole current queue for that directory. `--pending` accepts `--project` and `--summary`, but excludes `--queue` and `--minutes`. Exit code 1 indicates partial information. Exit code 2 means the project was not found, a required database was unavailable or the options were invalid. Never treat missing information as a zero count. Use the checks below to match a specific message before considering a retry.
+This is a snapshot of the whole current queue for that directory. Use either `--project` or `--all-projects`. The `--pending` option excludes `--queue` and `--minutes`. Exit code 1 indicates partial information. Exit code 2 means the project was not found, a required database was unavailable or the options were invalid. Never treat missing information as a zero count. Use the checks below to match a specific message before considering a retry.
+
+If sending keeps timing out across projects, use these host-wide checks. The second opts in to reading input content in memory. Add `--summary` for Chinese output.
+
+```sh
+python3 -IB receipts.py --pending --all-projects
+python3 -IB receipts.py --pending --all-projects --compare-saved
+```
+
+`--compare-saved` compares entire text-bearing inputs to saved messages in the same thread over the last hour. `saved_overlap` counts pending inputs with at least one exact match, multiple saved matches, and matches with a different client ID. The categories can overlap. Repetitions may be intentional. Check what actually ran before retrying. These checks never send, cancel or deduplicate.
+
+The comparison uses the managed 0.180.0 SQLite layout. It limits selected queues to 40 inputs total, history to 128 messages per affected thread, individual payloads to 256 KiB and decoded source JSON to 8 MiB in total. Unsupported input shapes, image-only pending items, detected snapshot changes or exceeded limits can produce a partial report with `saved_overlap: null`. An unknown result or zero matches cannot establish delivery. A client draft may never have left the device.
 
 Replace `/path/to/project` with the conversation's exact host working directory. Choose **one** command. The first prompts for a distinctive single line from your message. The second prompts for the exact conversation title first, then the line. Use the terminal prompts to keep both out of your shell history. The prompts hide input and reject an unsafe echo fallback. Use no secrets.
 
