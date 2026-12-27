@@ -98,6 +98,18 @@ A snapshot covers 1–1440 minutes. If logs roll quickly, run the foreground wat
 
 `wire_bytes` totals logged page payloads. The peaks `max_bytes`, `max_read_ms`, `max_prepare_ms` and `max_write_ms` may come from different requests. Avoid subtracting independent maxima.
 
+### When reply text fills the queue
+
+A healthy local picker can coexist with a failed mobile send. Version 0.180.0 uses a [bounded transport channel](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/mod.rs#L22) and can [disconnect a slow reader](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/transport.rs#L206-L214). The host counts include other connections. The per-second notification count cannot tell you how many slots were free on one connection. Splitting a large response into many short replies can add traffic.
+
+**If you maintain an app-server client**, try a lower-traffic mode that displays a completed answer without streaming each fragment. Merge this into the existing [initialize capabilities](https://developers.openai.com/codex/app-server/) for a test connection. Preserve other capabilities and any existing exclusions.
+
+```json
+{"optOutNotificationMethods":["item/agentMessage/delta"]}
+```
+
+Handle `item/completed`, `turn/completed`, errors and approvals. Reconcile with paginated history after reconnecting. In three isolated runs per mode using managed 0.180.0, stdio and a simulated model, the same 528 text fragments produced 528 delta notifications by default and zero with this option. Each run kept one complete answer and matching history. The trade-off is no incremental text on that connection. This test did not measure mobile latency. A separate PC probe cannot set another client's preferences. Do not put this JSON in `config.toml`.
+
 ## Check the picker and project
 
 `picker.py` sends concurrent requests over one local, user-owned Unix socket, with an eight-second total deadline. It checks remote status, models, configuration, collaboration modes and provider capabilities. It accepts a user-owned link to a user-owned socket. The daemon may use cached data or contact the configured provider. The probe never starts generation or forces a refresh.

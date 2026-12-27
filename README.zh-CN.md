@@ -98,6 +98,18 @@ python3 -IB receipts.py --pending --all-projects --compare-saved --summary
 
 `wire_bytes` 是日志中的分页传输总字节数。`max_bytes`、`max_read_ms`、`max_prepare_ms`、`max_write_ms` 可能来自不同请求，不要直接相减。
 
+### 回复文字也会占用发送队列
+
+主机能返回模型列表时，移动端发送仍可能失败。0.180.0 使用[有容量上限的传输通道](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-transport/src/transport/mod.rs#L22)，有可能[断开读取过慢的连接](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/transport.rs#L206-L214)。全机通知总量包含其他连接，不能根据每秒通知数推断某条连接还剩多少空间。刻意把长回复拆成密集短消息也可能增加流量。
+
+**自行维护 app-server 客户端时**，可在测试连接中尝试等完整回复到达后再显示。把下列字段合并到[初始化参数](https://developers.openai.com/codex/app-server/)的 `initialize.params.capabilities` 中，保留其他能力和已有排除项。
+
+```json
+{"optOutNotificationMethods":["item/agentMessage/delta"]}
+```
+
+继续处理 `item/completed`、`turn/completed`、错误与审批，重连后用分页历史校对。托管版 0.180.0 在隔离环境通过 stdio 和模拟模型分别测试三次。相同的 528 段回复文字，默认每次收到 528 条增量通知，启用该选项后每次为 0。六次均保留一条完整回复和一致的历史。代价是这条连接不再逐段显示回复。没有测量平板耗时。电脑上另开的检查连接无法设置其他客户端的偏好。不要把这段 JSON 写入 `config.toml`。
+
 ## 检查模型和项目配置
 
 `picker.py` 通过当前用户的本地 Unix 套接字并发检查远程状态、模型、配置、协作模式和提供方能力，总时限 8 秒。支持用户本人持有的符号链接指向本人持有的套接字。主机可能使用缓存或联系已配置的服务。检查不会生成内容或强制刷新。
