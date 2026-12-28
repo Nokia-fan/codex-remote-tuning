@@ -50,6 +50,10 @@ class StorageLimit(Exception):
     pass
 
 
+class LowDiskSpace(StorageLimit):
+    """A temporary shortage on the volume holding the recovery database."""
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -293,8 +297,10 @@ class Store:
             return False
 
     def save(self, key, before, after, source):
-        if shutil.disk_usage(self.data).free < MIN_FREE or self.vault.stat().st_size + len(source) > MAX_BACKUP:
+        if self.vault.stat().st_size + len(source) > MAX_BACKUP:
             raise StorageLimit()
+        if shutil.disk_usage(self.data).free < MIN_FREE:
+            raise LowDiskSpace()
         ids = (*key, text_digest(before), text_digest(after))
         with database(self.vault, "rw") as db:
             db.execute("""INSERT OR IGNORE INTO restore VALUES (?,?,?,?,?,?,?,?)""",
@@ -471,6 +477,23 @@ def ready(store, th, item):
 
 
 def watch(store):
+    while True:
+        try:
+            return watch_once(store)
+        except LowDiskSpace:
+            # Close inotify during the pause. The normal startup pass reconciles
+            # completed images after recovery, including files created meanwhile.
+            log("Free space below the reserve. Pausing new previews.")
+            while True:
+                time.sleep(60)
+                if shutil.disk_usage(store.data).free >= MIN_FREE:
+                    break
+            if not managed_version_ok(store.home):
+                raise Incompatible()
+            log("Free space recovered. Rechecking pending images.")
+
+
+def watch_once(store):
     # Install watches before the startup pass. Notifications during the pass remain queued.
     with contextlib.closing(Events(store.images)) as events:
         pending = {}

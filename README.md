@@ -134,7 +134,19 @@ Compare the same UTC minutes. Check `visible_samples` first. A zero count means 
 - `high_samples` counts samples with at least one socket at or above 128 KiB. `multiple_high_samples` requires two or more. `longest_high_run` counts consecutive observations, which can involve different sockets. The threshold is a diagnostic convention, independent of the app's message queue capacity.
 - If queues build while `pages.py` shows fast reads followed by long waits or disconnects, compare quiet periods with concurrent uploads. These aggregate samples cannot identify the mobile connection, attribute delay to a particular provider, or prove delivery. A clean sample can miss a brief spike.
 
-When testing an approved proxy, keep the endpoint and certificate checks unchanged. Compare repeated, interleaved trials with small HTTPS requests on existing and new connections during synthetic uploads. Verify the uploaded byte counts, unrelated traffic, fallback and rollback before adopting a change. A separate connection pool can reduce competition on a shared connection. Extra connections also consume resources and cannot increase the underlying link capacity. No proxy changes or provider-specific settings are bundled here.
+#### Comparing connections across a change
+
+Start this probe **before** an approved routing change. Substitute your local port.
+
+```sh
+python3 -IB pressure.py --port 3322 --watch-seconds 180 --split-at-start --by-minute
+```
+
+Under `split_at_start`, `at_start` tracks sockets visible in the first sample with usable identities, even if that set is empty. `first_seen_later` tracks sockets first observed after that sample. Each UTC minute uses the original baseline. `longest_same_socket_high_run` counts consecutive high samples on one socket. A missing sample breaks the run. Minute-level runs reset at each boundary.
+
+The probe uses Linux socket cookies in memory and omits them from the report. With missing, invalid or duplicate identities, both groups skip the sample, `identity_error_samples` increases and the report is partial. Overall queue measurements remain available. Check the visibility and error counts of each group. A connection first seen later could have been open earlier. Neither group identifies a proxy route, client device or task.
+
+A configuration reload can leave existing connections on the previous route. Check routing locally and let active work finish before drawing conclusions. Compare interleaved trials with small HTTPS requests on existing and new connections during synthetic uploads. Keep the endpoint and certificate checks unchanged. Verify byte counts, unrelated traffic, fallback and rollback. A separate pool can reduce competition, with some extra resource use. The link capacity still applies. This repository includes no proxy configuration or provider-specific setup.
 
 ### When reply text fills the queue
 
@@ -278,7 +290,9 @@ mkdir -p "$TMPDIR"
 .venv/bin/python -IB preview.py status
 ```
 
-Expect 22 synthetic tests, no skips. Without the encoder variables the preview suite skips. Use an isolated test account or VM with a compatible copy, no real credentials and the same absolute paths as the original host. Never overwrite a live database to create a fixture. Verify that original PNGs, dimensions, transparency, recent pages and restoration work there before deciding whether to deploy.
+Expect 25 synthetic tests, no skips. Without the encoder variables the preview suite skips. Use an isolated test account or VM with a compatible copy, no real credentials and the same absolute paths as the original host. Never overwrite a live database to create a fixture. Verify that original PNGs, dimensions, transparency, recent pages and restoration work there before deciding whether to deploy.
+
+In foreground `watch` mode, a backup write blocked by the 6 GiB free-space check pauses conversion. During the pause the watcher checks free space once a minute. On recovery it checks the managed version, reinstalls file watches and rescans eligible images. Completed previews and originals remain in place. A one-off `apply` still stops on low space. A projected recovery database size over 4 GiB or a failed compatibility check stops the watcher for review. The size estimate adds the incoming PNG size to the main database file size. Allow extra room for SQLite pages and the write-ahead log.
 
 ```sh
 # One pass, then verify and restore before testing the foreground watcher.

@@ -84,6 +84,11 @@ class Suite(unittest.TestCase):
         cls.png = cv.imencode(".png",a,[cv.IMWRITE_PNG_COMPRESSION,1])[1].tobytes()
 
     def setUp(self):
+        # Use a deterministic free-space boundary for these temporary fixtures.
+        capacity = unittest.mock.patch.object(m.shutil, 'disk_usage')
+        self.capacity = capacity.start()
+        self.addCleanup(capacity.stop)
+        self.capacity.return_value.free = m.MIN_FREE
         d = tempfile.TemporaryDirectory(dir=os.getenv("TMPDIR"))
         self.addCleanup(d.cleanup)
         self.home = Path(d.name).resolve()
@@ -245,9 +250,51 @@ class Suite(unittest.TestCase):
 
     def test_storage_guard(self):
         with unittest.mock.patch.object(m,'MIN_FREE',10**18):
-            with self.assertRaises(m.StorageLimit):
+            with self.assertRaises(m.LowDiskSpace):
                 self.s.apply(limit=1)
         self.assertEqual(self.before,self.s.load(self.k))
+
+    def test_watch_recovers_after_low_space(self):
+        # Real fixture database and inotify. Simulate only capacity and the wait.
+        self.capacity.return_value.free = m.MIN_FREE - 1
+        def recover(seconds):
+            self.assertEqual(seconds, 60)
+            self.assertEqual(self.before, self.s.load(self.k))
+            self.capacity.return_value.free = m.MIN_FREE
+
+        with unittest.mock.patch.object(m.time, 'sleep', side_effect=recover) as pause, \
+                unittest.mock.patch.object(m, 'managed_version_ok', return_value=True), \
+                unittest.mock.patch.object(m.Events, 'wait', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            m.watch(self.s)
+        pause.assert_called_once_with(60)
+        self.assertNotEqual(self.before, self.s.load(self.k))
+        self.s.restore()
+        self.assertEqual(self.before, self.s.load(self.k))
+
+    def test_watch_rechecks_version_after_space_recovers(self):
+        self.capacity.return_value.free = 0
+        def recover(seconds):
+            if pause.call_count == 2:
+                self.capacity.return_value.free = m.MIN_FREE
+
+        with unittest.mock.patch.object(m.time, 'sleep', side_effect=recover) as pause, \
+                unittest.mock.patch.object(m, 'managed_version_ok', return_value=False), \
+                unittest.mock.patch.object(m.Events, 'wait', side_effect=AssertionError), \
+                self.assertRaises(m.Incompatible):
+            m.watch(self.s)
+        self.assertEqual(pause.call_count, 2)
+        self.assertEqual(self.before, self.s.load(self.k))
+
+    def test_watch_does_not_retry_hard_limits(self):
+        with unittest.mock.patch.object(m, 'MAX_BACKUP', 1), \
+                unittest.mock.patch.object(m.time, 'sleep') as pause, \
+                unittest.mock.patch.object(m.Events, 'wait', side_effect=AssertionError), \
+                self.assertRaises(m.StorageLimit) as error:
+            m.watch(self.s)
+        self.assertNotIsInstance(error.exception, m.LowDiskSpace)
+        pause.assert_not_called()
+        self.assertEqual(self.before, self.s.load(self.k))
 
     def test_unknown_schema(self):
         self.sql("create table untested(field TEXT)")
