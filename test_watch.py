@@ -14,11 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import watch
 
 
-def pressure(status="ok", *, visible=2, poll_errors=0):
-    result = dict(polls=2, poll_errors=poll_errors, visible_samples=visible, peak_sockets=2,
-                  high_samples=1, multiple_high_samples=0, longest_high_run=1,
-                  peak_sendq_bytes=262144, peak_total_sendq_bytes=262144)
-    group = dict(result, longest_same_socket_high_run=1)
+def pressure(status="ok", *, visible=2, poll_errors=0, high=1, polls=2):
+    high = min(high, visible)
+    size = (262144 if high else 65536) if visible else None
+    result = dict(polls=polls, poll_errors=poll_errors, visible_samples=visible, peak_sockets=2 if visible else 0,
+                  high_samples=high, multiple_high_samples=0, longest_high_run=high,
+                  peak_sendq_bytes=size, peak_total_sendq_bytes=size)
+    group = dict(result, longest_same_socket_high_run=high)
     return dict(result, status=status, threshold_bytes=131072, split_at_start={
         "at_start": group.copy(), "first_seen_later": group.copy(), "identity_error_samples": 0})
 
@@ -29,9 +31,9 @@ def pages(*, errors=0, resets=0):
                 queue_disconnects=1, ws_reader_disconnects=2)
 
 
-def result(tcp, logs, *, tcp_exit=0, pages_exit=0, by_minute=False, interrupted=False):
+def result(tcp, logs, *, tcp_exit=0, pages_exit=0, by_minute=False, interrupted=False, seconds=2):
     return watch.summarize({"tcp": (tcp, tcp_exit, None), "pages": (logs, pages_exit, None)},
-                           2, by_minute, interrupted)
+                           seconds, by_minute, interrupted)
 
 
 def process(pid, payload):
@@ -59,19 +61,81 @@ class CombinedWatch(unittest.TestCase):
 
     def test_utc_minute_join_includes_one_sided_rows(self):
         a, b, c = (f"2030-01-01T00:0{i}Z" for i in range(3))
-        tcp, logs = pressure(), pages()
-        tcp["minutes"] = {a: tcp.copy(), b: tcp.copy(), "2030-99-99T00:09Z": tcp.copy()}
+        tcp, logs = pressure(polls=4), pages()
+        tcp["minutes"] = {a: pressure(), b: pressure(), "2030-99-99T00:09Z": pressure()}
         logs["minutes"] = {b: logs.copy(), c: logs.copy(), "PRIVATE": logs.copy()}
-        report, code = result(tcp, logs, by_minute=True)
+        report, code = result(tcp, logs, by_minute=True, seconds=4)
         self.assertEqual(code, 0)
         self.assertEqual(tuple(report["minutes"]), (a, b, c))
         self.assertIsNone(report["minutes"][a]["pages"])
+        self.assertNotIn("slow_page_tcp_status", report["minutes"][a])
         self.assertIsNone(report["minutes"][c]["tcp"])
+        self.assertEqual(report["minutes"][c]["slow_page_tcp_status"], "no_tcp_samples")
         aligned = report["minutes"][b]
+        self.assertEqual(aligned["slow_page_tcp_status"], "high_seen")
         self.assertEqual(aligned["tcp"]["split_at_start"]["first_seen_later"]["high_samples"], 1)
         self.assertEqual(aligned["pages"]["queue_disconnects"], 1)
         self.assertEqual(aligned["pages"]["ws_reader_disconnects"], 2)
         self.assertEqual(aligned["pages"]["max_after_read_ms"], 2350)
+        self.assertEqual(report["slow_page_tcp_minutes"], {"high_seen": 1, "no_tcp_samples": 1})
+
+    def test_optional_paging_counters_and_null_stage_peaks_are_preserved(self):
+        optional = {
+            "max_read_ms": 10, "max_before_prepare_ms": 2200, "max_prepare_ms": None, "max_write_ms": 0,
+            "before_prepare_samples": 3, "slow_small_pages": 5, "successful_writes": 5,
+            "resume_events": 2, "notifications": 45, "model_retries": 1, "ws_pong_timeouts": 1,
+            "ws_idle_timeouts": 0, "ws_close_frames": 2, "ws_recoveries": 3,
+        }
+        minute = "2030-01-01T00:00Z"
+        tcp = pressure(high=0)
+        tcp["minutes"] = {minute: pressure(high=0)}
+        logs = dict(pages(), **optional)
+        logs.update(retained=5, matched=5, slow_pages=5)
+        logs["minutes"] = {minute: logs.copy()}
+        report, code = result(tcp, logs, by_minute=True)
+        self.assertEqual(code, 0)
+        row = report["minutes"][minute]
+        for picked in (report["pages"], row["pages"]):
+            self.assertEqual({key: picked[key] for key in optional}, optional)
+        self.assertEqual(row["slow_page_tcp_status"], "no_high_with_visible_samples")
+        self.assertEqual(row["tcp"]["polls"], 2)
+        self.assertEqual(report["slow_page_tcp_minutes"], {"no_high_with_visible_samples": 1})
+
+    def test_invalid_optional_paging_fields_do_not_change_status(self):
+        logs = dict(pages(), max_prepare_ms="PRIVATE", max_write_ms=True, slow_small_pages=None,
+                    before_prepare_samples=1.5, notifications=-1, model_retries=2**63)
+        report, code = result(pressure(), logs)
+        self.assertEqual((report["status"], code), ("ok", 0))
+        for key in set(logs) & set(watch.PAGE_EXTRA_FIELDS):
+            self.assertNotIn(key, report["pages"])
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        self.assertNotIn("slow_page_tcp_minutes", report)
+
+    def test_slow_page_minute_separates_visibility_and_gaps(self):
+        minute = "2030-01-01T00:00Z"
+        no_high = pressure(high=0)
+        no_visible = pressure("no_visible_sockets", visible=0)
+        partial = pressure("partial", high=0, polls=1)
+        poll_error = pressure("partial", visible=1, poll_errors=1, high=0)
+        mixed_visibility = pressure(visible=1, high=0)
+        high_with_gap = pressure("partial", visible=1, poll_errors=1)
+        logs = pages()
+        logs["minutes"] = {minute: logs.copy()}
+        examples = (
+            (no_visible, no_visible, 1, "no_visible_sockets"),
+            (partial, no_high, 1, "incomplete"),
+            (poll_error, poll_error, 1, "incomplete"),
+            (mixed_visibility, mixed_visibility, 0, "incomplete"),
+            (no_high, dict(no_high, high_samples="PRIVATE"), 0, "incomplete"),
+            (high_with_gap, high_with_gap, 1, "high_seen"),
+        )
+        for summary, bucket, exit_code, expected in examples:
+            with self.subTest(expected=expected, summary=summary, bucket=bucket):
+                tcp = dict(summary, minutes={minute: bucket})
+                report, code = result(tcp, logs, tcp_exit=exit_code, by_minute=True)
+                self.assertEqual(code, exit_code)
+                self.assertEqual(report["minutes"][minute]["slow_page_tcp_status"], expected)
+                self.assertEqual(report["slow_page_tcp_minutes"], {expected: 1})
 
     def test_independent_failure_preserves_the_other_probe(self):
         empty_logs = {"status": "logs_unavailable"}

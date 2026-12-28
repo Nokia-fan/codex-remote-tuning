@@ -129,7 +129,19 @@ python3 -IB watch.py --port 3322 --watch-seconds 90 --by-minute
 
 先看两边的 `status`，再把 `tcp.split_at_start` 的积压情况与 `pages.slow_pages`、`pages.queue_disconnects`、`pages.ws_reader_disconnects` 对照。某一边没有对应分钟时显示 `null`，可能是该分钟没有相应日志事件。采集缺口会另行标明。一路失败时仍会保留另一路的可用结果。退出码 0 表示采集完整，1 表示采集不全或未见可测连接，2 表示参数有误或两路都不可用，130 表示观察中断。
 
-需要完整报告时可以分别运行 `pages.py` 和 `pressure.py`。
+切换对话卡顿时，先看 `pages.slow_small_pages`。比较准备前估算耗时 `pages.max_before_prepare_ms` 和读取、准备、写入各自的峰值 `pages.max_read_ms`、`pages.max_prepare_ms`、`pages.max_write_ms`。准备前的等待可能包含调度和处理其他请求的时间。再看同一 UTC 分钟的 `resume_events`、`notifications`、`model_retries`。这些计数覆盖整台主机。旧版探针可能缺少部分字段。需要完整报告时可以分别运行 `pages.py` 和 `pressure.py`。
+
+加上 `--by-minute` 后，每个出现慢页的 UTC 分钟都有 `slow_page_tcp_status`。顶层 `slow_page_tcp_minutes` 按实际出现的类别统计**分钟数**。同一分钟可以有多页变慢。
+
+| 状态 | 该分钟实际采样结果 |
+|---|---|
+| `high_seen` | 至少一次达到积压阈值，其他采样可能有缺口。 |
+| `no_high_with_visible_samples` | TCP 采集完整，该分钟每次都能看到连接，均低于阈值。 |
+| `no_visible_sockets` | 采集完整，该分钟看不到符合条件的连接。 |
+| `no_tcp_samples` | 没有相应的 TCP 分钟记录。 |
+| `incomplete` | 采集或连接可见性存在缺口，已有样本未记录到高积压。 |
+
+观察可能只覆盖该分钟的一部分。请同时看采样次数 `polls` 和可见次数 `visible_samples`。两次采样之间的尖峰可能漏掉。事件落在同一分钟，仍无法判断是哪条连接传输了这页，也无法据此确定延迟原因。
 
 `pressure.py` 每秒左右读取一次内核 TCP 统计，最长一小时。只匹配进程名 `codex` 和指定的 IPv4 回环目的端口，可用 `--pid` 加进程号进一步限定。脚本不发网络请求，不抓取传输内容，不改设置。输出不含地址和进程号。
 

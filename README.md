@@ -129,7 +129,19 @@ python3 -IB watch.py --port 3322 --watch-seconds 90 --by-minute
 
 Check each side's `status` before comparing `tcp.split_at_start` with `pages.slow_pages`, `pages.queue_disconnects` and `pages.ws_reader_disconnects`. A missing minute on one side appears as `null`. Page logs may have no events for a minute. Collection gaps are reported separately. Either probe can still return useful data when the other fails. Exit codes are 0 for complete coverage, 1 for partial coverage or no visible sockets, 2 for invalid arguments or two unavailable probes and 130 for interruption.
 
-Run `pages.py` or `pressure.py` individually for their full reports.
+For a delay when switching conversations, start with `pages.slow_small_pages`. Compare `pages.max_before_prepare_ms` with `pages.max_read_ms`, `pages.max_prepare_ms` and `pages.max_write_ms`. A long interval before preparation can include scheduling and other work already in progress. Check `resume_events`, `notifications` and `model_retries` in the same UTC minute. These counters cover the host. A missing field may indicate an older probe. Run `pages.py` or `pressure.py` individually for their full reports.
+
+With `--by-minute`, each UTC minute containing a slow page has a `slow_page_tcp_status`. The top-level `slow_page_tcp_minutes` counts **minutes** in each observed category. One minute may contain many slow pages.
+
+| Status | What the socket samples show |
+|---|---|
+| `high_seen` | At least one sample reached the threshold. Other samples may be missing. |
+| `no_high_with_visible_samples` | The TCP probe completed. Every sample in this minute saw a connection and stayed below the threshold. |
+| `no_visible_sockets` | Sampling completed but saw no matching connections in this minute. |
+| `no_tcp_samples` | There is no corresponding TCP minute. |
+| `incomplete` | Sampling or visibility was incomplete, and no high sample was recorded. |
+
+A watch can cover only part of a minute. Check `polls` and `visible_samples` and allow for spikes between samples. A shared minute cannot identify which connection carried a page or establish why a delay occurred.
 
 `pressure.py` reads kernel TCP metadata about once a second for up to an hour. It makes no network requests, captures no payloads and changes no settings. It matches the process name `codex` and the chosen IPv4 loopback destination. To restrict the check to one process, add `--pid` followed by its process ID. The JSON omits socket addresses and process IDs.
 

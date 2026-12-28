@@ -17,8 +17,12 @@ TCP_FIELDS = ("polls", "poll_errors", "visible_samples", "peak_sockets", "high_s
 GROUP_FIELDS = (*TCP_FIELDS, "longest_same_socket_high_run")
 PAGE_FIELDS = ("retained", "matched", "slow_pages", "max_after_read_ms", "queue_disconnects",
                "ws_reader_disconnects")
+PAGE_STAGE_PEAKS = ("max_read_ms", "max_before_prepare_ms", "max_prepare_ms", "max_write_ms")
+PAGE_EXTRA_FIELDS = (*PAGE_STAGE_PEAKS, "before_prepare_samples", "slow_small_pages", "successful_writes",
+                     "resume_events", "notifications", "model_retries", "ws_pong_timeouts",
+                     "ws_idle_timeouts", "ws_close_frames", "ws_recoveries")
 PAGE_POLLS = ("polls", "poll_errors", "log_resets")
-NULLABLE = {"peak_sendq_bytes", "peak_total_sendq_bytes", "max_after_read_ms"}
+NULLABLE = {"peak_sendq_bytes", "peak_total_sendq_bytes", "max_after_read_ms", *PAGE_STAGE_PEAKS}
 TCP_CODES = {"ok": 0, "no_visible_sockets": 1, "partial": 1, "unavailable": 2, "ss_unavailable": 2}
 
 
@@ -167,9 +171,9 @@ def summarize_probe(name, outcome, seconds, by_minute):
                 or metrics.get("polls") != seconds or split.get("identity_error_samples", 0) > 0)
         status = "ok" if metrics.get("visible_samples", 0) else "no_visible_sockets"
     else:
-        metrics = numbers(raw, (*PAGE_FIELDS, *PAGE_POLLS))
+        metrics = numbers(raw, (*PAGE_FIELDS, *PAGE_EXTRA_FIELDS, *PAGE_POLLS))
         has_polls = metrics.get("polls", 0) > 0
-        gaps = (len(metrics) < len(PAGE_FIELDS) + len(PAGE_POLLS) or metrics.get("poll_errors", 0) > 0
+        gaps = (not all(key in metrics for key in (*PAGE_FIELDS, *PAGE_POLLS)) or metrics.get("poll_errors", 0) > 0
                 or metrics.get("log_resets", 0) > 0)
         expected = None
         if raw.get("mode") == "watch":
@@ -194,6 +198,21 @@ def summarize_probe(name, outcome, seconds, by_minute):
     return metrics, has_polls
 
 
+def slow_page_tcp_status(tcp, complete_watch):
+    if tcp is None:
+        return "no_tcp_samples"
+    if tcp.get("high_samples", 0) > 0:
+        return "high_seen"
+    # The requested watch can start or finish within a UTC bucket.
+    polls = tcp.get("polls")
+    if not complete_watch or not polls or tcp.get("poll_errors") != 0 or tcp.get("high_samples") != 0:
+        return "incomplete"
+    visible = tcp.get("visible_samples")
+    if visible == 0:
+        return "no_visible_sockets"
+    return "no_high_with_visible_samples" if visible == polls else "incomplete"
+
+
 def summarize(outcomes, seconds, by_minute, interrupted):
     tcp, tcp_usable = summarize_probe("tcp", outcomes["tcp"], seconds, by_minute)
     pages, pages_usable = summarize_probe("pages", outcomes["pages"], seconds, by_minute)
@@ -210,11 +229,17 @@ def summarize(outcomes, seconds, by_minute, interrupted):
     report = dict(status=status, requested_seconds=seconds, interrupted=interrupted, tcp=tcp, pages=pages)
     if by_minute:
         tcp_rows, page_rows = (utc_minutes(outcomes[name][0]) for name in ("tcp", "pages"))
-        report["minutes"] = {
-            minute: dict(tcp=tcp_metrics(tcp_rows[minute]) if minute in tcp_rows else None,
-                         pages=numbers(page_rows[minute], PAGE_FIELDS) if minute in page_rows else None)
-            for minute in sorted(tcp_rows.keys() | page_rows.keys())
-        }
+        report["minutes"] = minutes = {}
+        report["slow_page_tcp_minutes"] = slow_minutes = {}
+        complete_watch = tcp["status"] in ("ok", "no_visible_sockets")
+        for minute in sorted(tcp_rows.keys() | page_rows.keys()):
+            tcp_row = tcp_metrics(tcp_rows[minute]) if minute in tcp_rows else None
+            page_row = numbers(page_rows[minute], (*PAGE_FIELDS, *PAGE_EXTRA_FIELDS)) if minute in page_rows else None
+            minutes[minute] = row = dict(tcp=tcp_row, pages=page_row)
+            if page_row and (page_row.get("slow_pages", 0) or page_row.get("slow_small_pages", 0)):
+                coverage = slow_page_tcp_status(tcp_row, complete_watch)
+                row["slow_page_tcp_status"] = coverage
+                slow_minutes[coverage] = slow_minutes.get(coverage, 0) + 1
     return report, exit_code
 
 
