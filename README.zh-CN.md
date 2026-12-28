@@ -18,6 +18,7 @@ python3 -m venv .venv
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
 python3 -IB test_pressure.py
+python3 -IB test_watch.py
 python3 -IB test_space.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
@@ -118,13 +119,17 @@ python3 -IB space.py --directory "$HOME" --min-mib 6144
 
 ### 检查发往本机代理的数据是否积压
 
-如果 Linux 上的 Codex 显式使用 `127.0.0.1` 代理，可选用这项检查。需要 iproute2 提供的 `ss`。把示例端口 3322 换成实际本机端口。在两个终端同时运行，期间照常切换对话或启动任务。
+如果 Linux 上的 Codex 显式使用 `127.0.0.1` 代理，可选用这项检查。需要 iproute2 提供的 `ss`。把示例端口 3322 换成实际本机端口。运行期间照常切换对话或启动任务。
 
 ```sh
-python3 -IB pressure.py --port 3322 --watch-seconds 90 --by-minute
-# 另一终端
-python3 -IB pages.py --watch-seconds 90 --by-minute
+python3 -IB watch.py --port 3322 --watch-seconds 90 --by-minute
 ```
+
+`watch.py` 在同一前台窗口并行启动两项只读检查。请把 `pressure.py` 和 `pages.py` 放在同一目录。Python 部分只用标准库。默认观察 90 秒，可选 1 到 3,600 秒。`--pid` 只限定要观察的进程连接。`--by-minute` 会按 UTC 分钟对齐两路结果。
+
+先看两边的 `status`，再把 `tcp.split_at_start` 的积压情况与 `pages.slow_pages`、`pages.queue_disconnects`、`pages.ws_reader_disconnects` 对照。某一边没有对应分钟时显示 `null`，可能是该分钟没有相应日志事件。采集缺口会另行标明。一路失败时仍会保留另一路的可用结果。退出码 0 表示采集完整，1 表示采集不全或未见可测连接，2 表示参数有误或两路都不可用，130 表示观察中断。
+
+需要完整报告时可以分别运行 `pages.py` 和 `pressure.py`。
 
 `pressure.py` 每秒左右读取一次内核 TCP 统计，最长一小时。只匹配进程名 `codex` 和指定的 IPv4 回环目的端口，可用 `--pid` 加进程号进一步限定。脚本不发网络请求，不抓取传输内容，不改设置。输出不含地址和进程号。
 

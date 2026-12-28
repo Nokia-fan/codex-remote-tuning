@@ -18,6 +18,7 @@ python3 -m venv .venv
 .venv/bin/python -IB test_diagnostics.py
 .venv/bin/python -IB test_pages.py
 python3 -IB test_pressure.py
+python3 -IB test_watch.py
 python3 -IB test_space.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
@@ -118,13 +119,17 @@ Exit code 1 flags a low estimate or exhausted inodes, 2 means the directory coul
 
 ### Check for a backlog at the local proxy
 
-Use this optional check on Linux when Codex explicitly connects to a proxy at `127.0.0.1`. It requires `ss` from iproute2. Replace 3322 with the actual local proxy port. In two terminals, run the checks at the same time while switching conversations or starting a normal task.
+Use this optional check on Linux when Codex explicitly connects to a proxy at `127.0.0.1`. It requires `ss` from iproute2. Replace 3322 with the actual local proxy port. Switch conversations or start a normal task while the command runs.
 
 ```sh
-python3 -IB pressure.py --port 3322 --watch-seconds 90 --by-minute
-# In a second terminal
-python3 -IB pages.py --watch-seconds 90 --by-minute
+python3 -IB watch.py --port 3322 --watch-seconds 90 --by-minute
 ```
+
+`watch.py` starts the two read-only probes together in the foreground. Keep `pressure.py` and `pages.py` next to it. It uses the Python standard library. The default is 90 seconds, with a range of 1 to 3,600. Optional `--pid` restricts the socket probe. Use `--by-minute` to align the two summaries by UTC minute.
+
+Check each side's `status` before comparing `tcp.split_at_start` with `pages.slow_pages`, `pages.queue_disconnects` and `pages.ws_reader_disconnects`. A missing minute on one side appears as `null`. Page logs may have no events for a minute. Collection gaps are reported separately. Either probe can still return useful data when the other fails. Exit codes are 0 for complete coverage, 1 for partial coverage or no visible sockets, 2 for invalid arguments or two unavailable probes and 130 for interruption.
+
+Run `pages.py` or `pressure.py` individually for their full reports.
 
 `pressure.py` reads kernel TCP metadata about once a second for up to an hour. It makes no network requests, captures no payloads and changes no settings. It matches the process name `codex` and the chosen IPv4 loopback destination. To restrict the check to one process, add `--pid` followed by its process ID. The JSON omits socket addresses and process IDs.
 
