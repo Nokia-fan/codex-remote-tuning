@@ -20,6 +20,7 @@ python3 -m venv .venv
 python3 -IB test_pressure.py
 python3 -IB test_watch.py
 python3 -IB test_space.py
+python3 -IB test_scratch.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
@@ -116,6 +117,28 @@ python3 -IB space.py --directory "$HOME" --min-mib 6144
 `space.py` reads filesystem statistics and, on native x86-64 Linux with a compatible kernel, attempts a read-only [user quota query](https://man7.org/linux/man-pages/man2/quotactl.2.html). It does not allocate a test file, change quotas or clean directories. The estimate uses the smaller of available filesystem space and remaining user quota, counting a soft limit conservatively. A null quota means no usable limit was reported. Group limits, project quotas, permissions, other tasks and container policies can still prevent writes. `above_threshold` cannot guarantee a write will succeed.
 
 Exit code 1 flags a low estimate or exhausted inodes, 2 means the directory could not be checked or the arguments were invalid. The default 512 MiB warning is adjustable. The second example checks the 6 GiB reserve used by the optional preview experiment. For large builds, use a private scratch directory on a suitable volume, verify the deliverables and remove only disposable files from that run. Avoid bulk deletion in shared temporary directories.
+
+### Budget parallel builds on a separate work volume
+
+Moving the checkout leaves tool downloads, imported assets, test copies and temporary files on their own configured paths. Inspect the actual destinations. A slow send can also come from a large history page occupying a connection. Removing pending messages will not recover build storage. Check for receipts before retrying a send.
+
+Use an existing private directory on your work volume. Verify the intended device is mounted first. The commands below run on Linux. They need no network access or administrator privileges. Replace the example directory and the size estimates for your machine.
+
+```sh
+work=/path/to/private-directory
+python3 -IB space.py --directory "$work" --separate-from "$HOME" \
+  --peak-mib 4096 --concurrent-mib 2048 --min-mib 15360
+python3 -IB scratch.py --root "$work" --peak-mib 4096 --min-mib 15360 --check
+python3 -IB scratch.py --root "$work" --peak-mib 4096 --min-mib 15360 -- \
+  sh -c 'printf "%s\n" "$WORK_SCRATCH"'
+```
+
+* `space.py` subtracts the additional writes you estimate for this job and other jobs. In this example the target needs 21 GiB free. The 15 GiB reserve is an example. Check both the system filesystem and the temporary directory if they are different. The new `--separate-from` option returns 1 on the same filesystem. A different device number alone cannot confirm the expected disk identity.
+* `scratch.py` requires an absolute, owner-only directory (mode 0700), with no symlinks and a different filesystem from `$HOME` by default. Set `--separate-from /` if the system disk is the volume to avoid. Use one root for cooperating jobs and a filesystem with reliable local advisory locks. A short lock serializes admission. Each foreground command holds its own space claim until it exits. Other commands can proceed when enough room remains. Unlocked stale claims are ignored. The check counts outstanding estimates in full, which can be conservative after partial writes.
+* Each command gets a fresh directory in `WORK_SCRATCH`, `TMPDIR`, `TMP` and `TEMP`. The working directory stays unchanged. Point the tool's own output and cache options there too. The command's exit status is preserved. A failed admission exits with 73 or 75 and never falls back to the system disk. The estimates do not enforce storage limits. Background descendants can outlive the claim. Output files stay available. Remove only your own finished, verified scratch data.
+* Avoid copying full import caches, generated folders and version-control data into every test tree. Preserve symbolic links when they are needed. Keep active SQLite files, executable tools and permission-sensitive files on compatible local storage. Stagger bulk copies if disk wait increases.
+
+For preview backups, keep the live database local and small. A host-specific deployment can move closed batches into private encrypted segments on another volume, verify each read-back and publish a recovery index before rotating the live file. Retain the prior database on failure and preserve a separate recovery key. The optional preview experiment in this repository uses its documented local backup format. The storage probes never change history, swap or quotas.
 
 ### Check for a backlog at the local proxy
 

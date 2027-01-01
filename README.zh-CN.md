@@ -20,6 +20,7 @@ python3 -m venv .venv
 python3 -IB test_pressure.py
 python3 -IB test_watch.py
 python3 -IB test_space.py
+python3 -IB test_scratch.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
 python3 -IB test_receipt_summary.py
@@ -116,6 +117,28 @@ python3 -IB space.py --directory "$HOME" --min-mib 6144
 `space.py` 读取文件系统统计，在内核支持的原生 x86-64 Linux 上还会尝试[只读查询用户配额](https://man7.org/linux/man-pages/man2/quotactl.2.html)。它不创建测试文件，不改配额，不清理目录。可用空间估计取文件系统剩余量与用户剩余配额的较小值，软限制按保守值计算。配额返回空值，表示没读到可用的限制值。用户组、项目配额、权限、并发占用和容器策略仍可能阻止写入，`above_threshold` 不能保证写入成功。
 
 退出码 1 表示空间不足或文件节点用尽，2 表示目录无法检查或参数无效。默认提醒线为 512 MiB，可以调整。第二条示例检查可选预览实验要求的 6 GiB 余量。大型构建请在合适的磁盘上新建私有工作目录，验证交付后只回收本次创建且确认可丢弃的文件。避免批量清空共享临时目录。
+
+### 给并行任务分配工作盘空间
+
+即使项目在工作盘，工具下载、导入缓存、测试副本和临时文件仍可能写入系统盘。先核实实际写入位置。远程发送慢也可能是大分页占用连接。清空待发消息无法回收构建空间，重试消息前先核对是否已经收到。
+
+以下命令适用于 Linux，无需联网或管理员权限。先确认目标磁盘挂载正确，将示例路径换成该盘已经存在的私人目录，按本机调整预计用量。
+
+```sh
+work=/path/to/private-directory
+python3 -IB space.py --directory "$work" --separate-from "$HOME" \
+  --peak-mib 4096 --concurrent-mib 2048 --min-mib 15360
+python3 -IB scratch.py --root "$work" --peak-mib 4096 --min-mib 15360 --check
+python3 -IB scratch.py --root "$work" --peak-mib 4096 --min-mib 15360 -- \
+  sh -c 'printf "%s\n" "$WORK_SCRATCH"'
+```
+
+* `space.py` 扣除本次和其他任务接下来还要写入的预计峰值。示例要预留 15 GiB，加上两个任务共需 21 GiB。系统盘与临时目录在不同文件系统时要分别查。指定 `--separate-from` 后，发现同一文件系统就返回 1。设备号不同仍需另行确认是否挂载了预期磁盘。
+* `scratch.py` 需要绝对路径、仅本人可用的 0700 目录、无符号链接和可靠的本机文件锁。默认要求与主目录分盘。如果要避开系统盘，请传 `--separate-from /`。并行任务共用一个申请目录，仅在检查和登记时短暂互斥。只要余量足够即可同时执行。前台命令退出时释放申请，已解锁的残留登记不计入用量。按在跑任务申请的全额计算，部分数据已经写入时估算会偏保守。
+* 每个命令有独立目录，写入 `WORK_SCRATCH`、`TMPDIR`、`TMP` 和 `TEMP`，当前目录保持不变。还要显式设置工具自己的输出和缓存路径。保留子命令退出码。申请失败返回 73 或 75，禁止回落到系统盘。估算不会强制限制写入。后台子进程可能比申请存续更久。输出文件保留，完成验证后只回收本次任务自己创建且不再需要的文件。
+* 每份测试副本尽量排除导入缓存、生成目录和版本库，保留必要的符号链接。活动 SQLite、可执行程序和权限敏感的文件留在兼容的本机文件系统。磁盘等待升高时错开大批复制。
+
+预览恢复库可采用小型本机活动库。按主机环境部署时，可将旧批次转成另一块盘上的私有加密分卷，逐卷回读验证并提交恢复索引后再切换活动库。失败时保留旧库，妥善另存恢复密钥。公开仓库的可选预览实验仍用下文说明的本机备份格式。两个空间工具都不会改动会话历史、交换空间或系统配额。
 
 ### 检查发往本机代理的数据是否积压
 

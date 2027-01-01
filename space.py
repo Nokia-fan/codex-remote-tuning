@@ -62,11 +62,24 @@ def summarize(fs, quota, state, reserve):
                 estimated_available_bytes=budget, threshold_bytes=reserve)
 
 
-def inspect(path, reserve):
+def inspect(path, reserve, *, peak=0, concurrent=0, separate_from=None):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         quota, state = user_quota(fd)
-        return summarize(os.fstatvfs(fd), quota, state, reserve)
+        report = summarize(os.fstatvfs(fd), quota, state, reserve)
+        if peak or concurrent:
+            balance = report["estimated_available_bytes"] - peak - concurrent
+            report.update(peak_bytes=peak, concurrent_bytes=concurrent,
+                          projected_free_bytes=max(0, balance),
+                          shortfall_bytes=max(0, reserve - balance))
+            if balance < reserve:
+                report["status"] = "low"
+        if separate_from is not None:
+            same = os.fstat(fd).st_dev == os.stat(separate_from).st_dev
+            report["separate_filesystem"] = not same
+            if same:
+                report["status"] = "same_filesystem"
+        return report
     finally:
         os.close(fd)
 
@@ -75,16 +88,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", default="/tmp", help="existing local directory to check")
     parser.add_argument("--min-mib", type=int, default=512, help="warning threshold in MiB")
+    parser.add_argument("--peak-mib", type=int, default=0,
+                        help="additional peak space expected from this job, in MiB")
+    parser.add_argument("--concurrent-mib", type=int, default=0,
+                        help="expected additional writes by other jobs on this filesystem, in MiB")
+    parser.add_argument("--separate-from", help="warn if the checked directory shares this path's filesystem")
     args = parser.parse_args()
-    if not 0 <= args.min_mib <= 2**40:
-        parser.error("invalid threshold")
+    if any(not 0 <= n <= 2**40 for n in (args.min_mib, args.peak_mib, args.concurrent_mib)):
+        parser.error("invalid capacity")
     try:
-        report = inspect(args.directory, args.min_mib * MIB)
+        report = inspect(args.directory, args.min_mib * MIB,
+                         peak=args.peak_mib * MIB, concurrent=args.concurrent_mib * MIB,
+                         separate_from=args.separate_from)
     except (OSError, ValueError, OverflowError, AttributeError, NotImplementedError):
         print('{"status":"unavailable"}')
         return 2
     print(json.dumps(report, sort_keys=True))
-    return 1 if report["status"] == "low" else 0
+    return 0 if report["status"] == "above_threshold" else 1
 
 
 if __name__ == "__main__":

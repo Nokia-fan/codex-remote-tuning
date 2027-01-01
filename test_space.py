@@ -18,6 +18,44 @@ def fs(free=2048, total_inodes=100, available_inodes=50):
 
 
 class Capacity(unittest.TestCase):
+    def planned(self, quota=None, **kw):
+        with patch.object(s.os, "open", return_value=37), \
+                patch.object(s.os, "close"), \
+                patch.object(s.os, "fstatvfs", return_value=fs()), \
+                patch.object(s, "user_quota", return_value=(quota, "read")):
+            return s.inspect("synthetic", 512*s.MIB, **kw)
+
+    def test_combined_writes_at_boundary(self):
+        self.assertEqual(self.planned(peak=1024*s.MIB, concurrent=512*s.MIB)["status"],
+                         "above_threshold")
+        report = self.planned(peak=1024*s.MIB, concurrent=512*s.MIB+1)
+        self.assertEqual(report["shortfall_bytes"], 1)
+        self.assertEqual(report["status"], "low")
+        self.assertEqual(report["estimated_available_bytes"], 2048*s.MIB)
+
+    def test_quota_before_reservation(self):
+        quota = s.Usage(hard=1024*1024, soft=0, bytes_used=100*s.MIB, valid=63)
+        result = self.planned(quota, peak=950*s.MIB)
+        self.assertEqual(result["projected_free_bytes"], 0)
+        self.assertEqual(result["shortfall_bytes"], (512+26)*s.MIB)
+        self.assertEqual(result["status"], "low")
+
+    def test_check_other_device(self):
+        with patch.object(s.os,"fstat",return_value=SimpleNamespace(st_dev=9)), \
+                patch.object(s.os,"stat",side_effect=[SimpleNamespace(st_dev=9),SimpleNamespace(st_dev=8)]):
+            self.assertEqual(self.planned(separate_from="/")["status"],"same_filesystem")
+            self.assertTrue(self.planned(separate_from="/")["separate_filesystem"])
+
+    def test_negative_write_budget(self):
+        with patch.object(sys,"argv",["space.py","--peak-mib","-1"]), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+            s.main()
+        self.assertEqual(exc.exception.code,2)
+
+    def test_no_extra_fields_by_default(self):
+        self.assertNotIn("projected_free_bytes",self.planned())
+        self.assertNotIn("separate_filesystem",self.planned())
+
     def test_user_limit_below_fs(self):
         q = s.Usage(hard=4096*1024, soft=4096*1024, bytes_used=4090*s.MIB, valid=63)
         result = s.summarize(fs(), q, "read", 8*s.MIB)

@@ -20,5 +20,7 @@
 !/test_pressure.py
 !/space.py
 !/test_space.py
+!/scratch.py
+!/test_scratch.py
 !/watch.py
 !/test_watch.py
