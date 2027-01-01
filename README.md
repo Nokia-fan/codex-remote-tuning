@@ -20,6 +20,7 @@ python3 -m venv .venv
 python3 -IB test_pressure.py
 python3 -IB test_watch.py
 python3 -IB test_space.py
+python3 -IB test_thread_load.py
 python3 -IB test_scratch.py
 .venv/bin/python -IB test_actions.py
 .venv/bin/python -IB test_receipts.py
@@ -39,6 +40,14 @@ For a quick check without installing packages, `python3 -IB pages.py` and the hi
 | Images are blank or slow | Open a trusted original file link first. Check the project setting below before considering preview conversion. |
 
 The page tests include an in-memory load test with 120,000 synthetic notifications, five queue disconnects and overlapping request IDs across eight simulated processes. It checks that 300 incremental reads match a single pass, including minute boundaries. It measures counting accuracy only. No model tasks or network connections are used in this test.
+
+## Which conversation should I check first?
+
+Run `python3 -IB thread_load.py --minutes 30` soon after a stall. It groups recent resume events on the host, ranks up to six candidates by frequency and keeps a slot for the newest eligible event when there is room. Use `--limit 12` to widen the sample. It checks up to 256 groups and excludes archived and non-paginated conversations. Output omits identifiers, paths, titles and message text. It uses the private SQLite layout tested with 0.180.0 and needs SQLite 3.43 or later for `octet_length`.
+
+For each candidate, `first_bytes` and `largest_bytes` measure stored JSON in groups of 100, newest first, over at most 25,000 items. The biggest group’s main category can suggest where to investigate. The client may choose different cursors, defer images, fetch only one turn or receive additional framing. Automatic background resumes also count. An empty window or a repeated resume cannot establish a delivery failure.
+
+After collecting the incident logs, add `--probe` to check one recent page per candidate through the existing local Unix socket with images deferred. This optional check uses aiohttp. Page data stays in memory. It adds local read traffic and may rotate diagnostic logs. It never resumes a conversation, starts a turn or retries a message. A successful local read leaves the network and device display untested. The check exits with 1 for unavailable history or a failed probe. An empty page is reported separately.
 
 ## Did the host receive my message?
 
